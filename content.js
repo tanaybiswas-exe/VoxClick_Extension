@@ -11,6 +11,7 @@
   let baselineBrightness = null;
   let animationFrameId = null;
   let currentZoom = 100;
+  let lastExecutedTime = 0;
 
   // ১. ফ্লোটিং HUD তৈরি করা
   const hud = document.createElement("div");
@@ -18,20 +19,21 @@
   hud.classList.add("hidden");
   hud.innerHTML = `
     <div class="vox-header">
-      <span><span class="vox-status-dot"></span> VoxClick Agent v2</span>
-      <span style="font-size:10px; color:#38bdf8;">FULL VOICE</span>
+      <span><span class="vox-status-dot"></span> VoxClick Turbo</span>
+      <span style="font-size:10px; color:#22c55e;">INSTANT AI</span>
     </div>
     <div id="voxclick-video-wrap">
       <video id="voxclick-webcam" autoplay playsinline muted></video>
     </div>
     <div class="vox-badge-info">
-      🌐 <i>"Open YouTube / Google..."</i><br>
-      🔍 <i>"Search [anything]"</i><br>
-      🗣️ <i>"Read page"</i> / <i>"Stop reading"</i><br>
-      ✍️ <i>"Type [text]"</i> / <i>"Click [name/no]"</i><br>
-      👁️ <b>2x Blink:</b> Down | <b>Long Blink:</b> Up
+      ⚡ <b>Speak Naturally (EN / বাংলিশ):</b><br>
+      • <i>"Open YouTube" / "ইউটিউব খোলো"</i><br>
+      • <i>"Search [topic]" / "সার্চ করো..."</i><br>
+      • <i>"Read page" / "পড়ে শোনাও"</i><br>
+      • <i>"Scroll down/up" / "নিচে নামো"</i><br>
+      • <i>"Click [name or number]"</i>
     </div>
-    <div id="vox-feedback">Listening for any command...</div>
+    <div id="vox-feedback">Ready & Listening...</div>
   `;
   document.body.appendChild(hud);
 
@@ -71,7 +73,7 @@
       }
     });
 
-    setFeedback(`🔢 ${index - 1} targets numbered`, "#38bdf8");
+    setFeedback(`🔢 ${index - 1} targets ready`, "#38bdf8");
   }
 
   function clearNumbers() {
@@ -79,28 +81,26 @@
     clickableMap.clear();
   }
 
-  // ৩. পেজ পড়ে শোনানো (Text-to-Speech Reader)
+  // ৩. পেজ পড়ে শোনানো (Text-to-Speech)
   function readPageAloud() {
     window.speechSynthesis.cancel();
-    // মূল আর্টিকেল বা প্যারাগ্রাফ টেক্সট সংগ্রহ করা
     const mainContent = document.querySelector("article, main") || document.body;
     const paragraphs = Array.from(mainContent.querySelectorAll("h1, h2, p"))
       .map((el) => el.innerText.trim())
-      .filter((txt) => txt.length > 20)
+      .filter((txt) => txt.length > 15)
       .slice(0, 15)
       .join(". ");
 
     const textToRead = paragraphs || document.body.innerText.slice(0, 1500);
     if (!textToRead) {
-      setFeedback("⚠️ Nothing to read on this page", "#f87171");
+      setFeedback("⚠️ Nothing to read here", "#f87171");
       return;
     }
 
     const utterance = new SpeechSynthesisUtterance(textToRead);
-    utterance.rate = 1.0;
-    utterance.pitch = 1.0;
-    utterance.onstart = () => setFeedback("🔊 Reading page aloud...", "#38bdf8");
-    utterance.onend = () => setFeedback("✅ Finished reading", "#a3e635");
+    utterance.rate = 1.05;
+    utterance.onstart = () => setFeedback("🔊 Reading aloud...", "#38bdf8");
+    utterance.onend = () => setFeedback("✅ Done reading", "#a3e635");
     window.speechSynthesis.speak(utterance);
   }
 
@@ -109,13 +109,80 @@
     setFeedback("🔇 Stopped reading", "#facc15");
   }
 
-  // ৪. ইউনিভার্সাল ভয়েস কমান্ড প্রসেসর (তুমি যা বলবে সেটাই করবে)
-  function processUniversalCommand(rawCmd) {
+  // ৪. স্মার্ট ন্যাচারাল ল্যাঙ্গুয়েজ ও ইন্টেন্ট প্রসেসর (সব ধরনের কথা বুঝবে)
+  function processSmartCommand(rawCmd, isFinal) {
     const cmd = rawCmd.trim().toLowerCase();
+    const now = Date.now();
 
-    // ক) যেকোনো ওয়েবসাইট ওপেন করা ("Open YouTube", "Go to wikipedia.org")
-    if (cmd.startsWith("open ") || cmd.startsWith("go to ") || cmd.startsWith("visit ")) {
-      let target = cmd.replace(/^(open|go to|visit)\s+/, "").trim();
+    // ডুপ্লিকেট ট্রিগার আটকাতে ৭০০ms কুলডাউন
+    if (now - lastExecutedTime < 700) return false;
+
+    // --- ইনস্ট্যান্ট অ্যাকশন (কথা শেষ হওয়ার আগেই কাজ করবে) ---
+    if (cmd.includes("scroll down") || cmd.includes("go down") || cmd.includes("move down") || cmd.includes("niche")) {
+      window.scrollBy({ top: 500, behavior: "smooth" });
+      lastExecutedTime = now;
+      return true;
+    }
+    if (cmd.includes("scroll up") || cmd.includes("go up") || cmd.includes("move up") || cmd.includes("upore")) {
+      window.scrollBy({ top: -500, behavior: "smooth" });
+      lastExecutedTime = now;
+      return true;
+    }
+    if (cmd.includes("stop reading") || cmd.includes("stop speaking") || cmd.includes("quiet") || cmd.includes("thamo")) {
+      stopReading();
+      lastExecutedTime = now;
+      return true;
+    }
+    if (cmd.includes("read") || cmd.includes("poro") || cmd.includes("shonao")) {
+      readPageAloud();
+      lastExecutedTime = now;
+      return true;
+    }
+    if (cmd.includes("go back") || cmd.includes("previous page") || cmd.includes("pichone")) {
+      window.history.back();
+      lastExecutedTime = now;
+      return true;
+    }
+    if (cmd.includes("reload") || cmd.includes("refresh")) {
+      location.reload();
+      lastExecutedTime = now;
+      return true;
+    }
+    if (cmd.includes("show number") || cmd.includes("numbers") || cmd.includes("show link")) {
+      showClickableNumbers();
+      lastExecutedTime = now;
+      return true;
+    }
+    if (cmd.includes("hide number") || cmd.includes("clear")) {
+      clearNumbers();
+      lastExecutedTime = now;
+      return true;
+    }
+    if (cmd.includes("zoom in") || cmd.includes("boro koro")) {
+      currentZoom += 15;
+      document.body.style.zoom = `${currentZoom}%`;
+      setFeedback(`🔎 Zoom: ${currentZoom}%`);
+      lastExecutedTime = now;
+      return true;
+    }
+    if (cmd.includes("zoom out") || cmd.includes("choto koro")) {
+      currentZoom = Math.max(50, currentZoom - 15);
+      document.body.style.zoom = `${currentZoom}%`;
+      setFeedback(`🔎 Zoom: ${currentZoom}%`);
+      lastExecutedTime = now;
+      return true;
+    }
+
+    // --- যেসব কমান্ডে পুরো বাক্য শোনা জরুরি (যেমন: সার্চ, টাইপ বা ওপেন) ---
+    if (!isFinal) return false;
+
+    // ১) যেকোনো ওয়েবসাইট ওপেন করা ("Can you open youtube", "Open facebook please", "youtube kholo")
+    if (cmd.includes("open ") || cmd.includes("go to ") || cmd.includes("visit ") || cmd.includes("kholo")) {
+      let target = cmd
+        .replace(/.*(open|go to|visit)\s+/, "")
+        .replace(/\s*(please|now|tab|website|site|kholo).*/g, "")
+        .trim();
+
       const shortcuts = {
         youtube: "https://www.youtube.com",
         google: "https://www.google.com",
@@ -124,45 +191,45 @@
         wikipedia: "https://www.wikipedia.org",
         gmail: "https://mail.google.com",
         chatgpt: "https://chatgpt.com",
-        linkedin: "https://www.linkedin.com"
+        linkedin: "https://www.linkedin.com",
+        instagram: "https://www.instagram.com"
       };
 
       let url = shortcuts[target];
-      if (!url) {
-        if (target.includes(".")) {
-          url = target.startsWith("http") ? target : `https://${target.replace(/\s+/g, "")}`;
-        } else {
-          url = `https://www.google.com/search?q=${encodeURIComponent(target)}`;
-        }
+      if (!url && target) {
+        url = target.includes(".")
+          ? (target.startsWith("http") ? target : `https://${target.replace(/\s+/g, "")}`)
+          : `https://www.google.com/search?q=${encodeURIComponent(target)}`;
       }
-      setFeedback(`🌐 Opening ${target}...`, "#38bdf8");
-      window.open(url, "_blank");
-      return;
+      if (url) {
+        setFeedback(`🌐 Opening ${target}...`, "#38bdf8");
+        window.open(url, "_blank");
+        lastExecutedTime = now;
+        return true;
+      }
     }
 
-    // খ) যেকোনো কিছু গুগলে সার্চ করা ("Search machine learning", "Google Dhaka weather")
-    if (cmd.startsWith("search ") || cmd.startsWith("search for ") || cmd.startsWith("google ")) {
-      const query = cmd.replace(/^(search for|search|google)\s+/, "").trim();
+    // ২) যেকোনো কিছু গুগল বা ইউটিউবে সার্চ করা
+    if (cmd.includes("search") || cmd.includes("google") || cmd.includes("find")) {
+      const query = cmd
+        .replace(/.*(search for|search|google|find)\s+/, "")
+        .replace(/\s*(on google|on youtube|please).*/g, "")
+        .trim();
+
       if (query) {
+        const searchUrl = cmd.includes("youtube")
+          ? `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`
+          : `https://www.google.com/search?q=${encodeURIComponent(query)}`;
         setFeedback(`🔍 Searching: "${query}"`, "#38bdf8");
-        window.open(`https://www.google.com/search?q=${encodeURIComponent(query)}`, "_blank");
+        window.open(searchUrl, "_blank");
+        lastExecutedTime = now;
+        return true;
       }
-      return;
     }
 
-    // গ) পেজ পড়ে শোনানো বা থামানো
-    if (cmd.includes("stop reading") || cmd.includes("shut up") || cmd.includes("quiet") || cmd.includes("stop speaking")) {
-      stopReading();
-      return;
-    }
-    if (cmd.includes("read")) {
-      readPageAloud();
-      return;
-    }
-
-    // ঘ) ইনপুট ফিল্ডে টাইপ করা ("Type hello world", "Write my email")
-    if (cmd.startsWith("type ") || cmd.startsWith("write ")) {
-      const textToType = rawCmd.replace(/^(type|write)\s+/i, "").trim();
+    // ৩) যেকোনো বক্সে টাইপ করা ("Type hello", "Write my name is...")
+    if (cmd.startsWith("type ") || cmd.startsWith("write ") || cmd.startsWith("likho ")) {
+      const textToType = rawCmd.replace(/^(type|write|likho)\s+/i, "").trim();
       let activeEl = document.activeElement;
       if (!activeEl || (activeEl.tagName !== "INPUT" && activeEl.tagName !== "TEXTAREA")) {
         activeEl = document.querySelector('input[type="text"], input[type="search"], input:not([type]), textarea');
@@ -172,119 +239,70 @@
         activeEl.value = textToType;
         activeEl.dispatchEvent(new Event("input", { bubbles: true }));
         setFeedback(`✍️ Typed: "${textToType}"`, "#22c55e");
-      } else {
-        setFeedback("⚠️ No text box found", "#f87171");
+        lastExecutedTime = now;
+        return true;
       }
-      return;
     }
 
-    // ঙ) ব্রাউজার নেভিগেশন ও স্ক্রলিং
-    if (cmd.includes("scroll down") || cmd === "down") {
-      window.scrollBy({ top: 500, behavior: "smooth" });
-      return;
-    }
-    if (cmd.includes("scroll up") || cmd === "up") {
-      window.scrollBy({ top: -500, behavior: "smooth" });
-      return;
-    }
-    if (cmd.includes("bottom") || cmd.includes("end of page")) {
-      window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
-      return;
-    }
-    if (cmd.includes("top")) {
-      window.scrollTo({ top: 0, behavior: "smooth" });
-      return;
-    }
-    if (cmd.includes("back")) {
-      window.history.back();
-      return;
-    }
-    if (cmd.includes("forward")) {
-      window.history.forward();
-      return;
-    }
-    if (cmd.includes("reload") || cmd.includes("refresh")) {
-      location.reload();
-      return;
-    }
-    if (cmd.includes("close tab")) {
-      window.close();
-      return;
-    }
-    if (cmd.includes("zoom in")) {
-      currentZoom += 15;
-      document.body.style.zoom = `${currentZoom}%`;
-      setFeedback(`🔎 Zoom: ${currentZoom}%`);
-      return;
-    }
-    if (cmd.includes("zoom out")) {
-      currentZoom = Math.max(50, currentZoom - 15);
-      document.body.style.zoom = `${currentZoom}%`;
-      setFeedback(`🔎 Zoom: ${currentZoom}%`);
-      return;
-    }
-
-    // চ) নম্বর দেখানো বা লুকানো
-    if (cmd.includes("show") || cmd.includes("number") || cmd.includes("link")) {
-      showClickableNumbers();
-      return;
-    }
-    if (cmd.includes("hide") || cmd.includes("clear")) {
-      clearNumbers();
-      setFeedback("🧹 Cleared badges");
-      return;
-    }
-
-    // ছ) যেকোনো বাটন বা লিংক ক্লিক করা ("Click 3" অথবা বাটনের নাম ধরে "Click Sign In")
-    if (cmd.includes("click") || cmd.includes("press") || cmd.includes("select")) {
-      const wordToNum = {
-        one: 1, two: 2, three: 3, four: 4, five: 5,
-        six: 6, seven: 7, eight: 8, nine: 9, ten: 10
-      };
-      let targetNum = null;
-      const digitMatch = cmd.match(/\d+/);
-      if (digitMatch) {
-        targetNum = parseInt(digitMatch[0], 10);
-      } else {
-        for (const [word, num] of Object.entries(wordToNum)) {
-          if (new RegExp(`\\b${word}\\b`).test(cmd)) {
-            targetNum = num;
-            break;
-          }
+    // ৪) ক্লিক করা ("Click 2", "Press submit", বা সরাসরি বাটনের নাম বললেই ক্লিক হবে!)
+    const wordToNum = {
+      one: 1, two: 2, three: 3, four: 4, five: 5,
+      six: 6, seven: 7, eight: 8, nine: 9, ten: 10
+    };
+    let targetNum = null;
+    const digitMatch = cmd.match(/\d+/);
+    if (digitMatch) {
+      targetNum = parseInt(digitMatch[0], 10);
+    } else {
+      for (const [word, num] of Object.entries(wordToNum)) {
+        if (new RegExp(`\\b${word}\\b`).test(cmd)) {
+          targetNum = num;
+          break;
         }
       }
-
-      if (targetNum && clickableMap.has(targetNum)) {
-        const targetEl = clickableMap.get(targetNum);
-        targetEl.focus();
-        targetEl.click();
-        setFeedback(`✅ Clicked #${targetNum}`, "#22c55e");
-        setTimeout(showClickableNumbers, 700);
-        return;
-      }
-
-      // নাম ধরে বাটন/লিংক খোঁজা
-      const cleanLabel = cmd.replace(/^(click|press|select)\s+/, "").trim();
-      if (cleanLabel) {
-        const allClickables = Array.from(
-          document.querySelectorAll('a, button, input[type="submit"], input[type="button"], [role="button"]')
-        );
-        const match = allClickables.find((el) => {
-          const text = (el.innerText || el.value || el.getAttribute("aria-label") || "").toLowerCase();
-          return text.includes(cleanLabel);
-        });
-        if (match) {
-          match.focus();
-          match.click();
-          setFeedback(`✅ Clicked "${cleanLabel}"`, "#22c55e");
-          return;
-        }
-      }
-      setFeedback(`❓ Target not found: "${cleanLabel}"`, "#f87171");
     }
+
+    if (targetNum && clickableMap.has(targetNum)) {
+      const targetEl = clickableMap.get(targetNum);
+      targetEl.focus();
+      targetEl.click();
+      setFeedback(`✅ Clicked #${targetNum}`, "#22c55e");
+      setTimeout(showClickableNumbers, 600);
+      lastExecutedTime = now;
+      return true;
+    }
+
+    // "Click" না বলেও সরাসরি পেজের কোনো বাটন বা লিংকের নাম বললে তা খুঁজে ক্লিক করবে!
+    const cleanTarget = cmd.replace(/^(click|press|select|tap)\s+/, "").trim();
+    if (cleanTarget.length >= 2) {
+      const allClickables = Array.from(
+        document.querySelectorAll('a, button, input[type="submit"], input[type="button"], [role="button"]')
+      );
+      const match = allClickables.find((el) => {
+        const text = (el.innerText || el.value || el.getAttribute("aria-label") || "").toLowerCase();
+        return text && text.includes(cleanTarget);
+      });
+      if (match) {
+        match.focus();
+        match.click();
+        setFeedback(`✅ Clicked "${cleanTarget}"`, "#22c55e");
+        lastExecutedTime = now;
+        return true;
+      }
+    }
+
+    // ৫) যদি উপরের কোনো কমান্ডের সাথে না মেলে, তবে সরাসরি গুগলে সার্চ করে উত্তর দেখাবে!
+    if (cmd.split(" ").length >= 2) {
+      setFeedback(`🤖 Searching web for: "${rawCmd.trim()}"`, "#38bdf8");
+      window.open(`https://www.google.com/search?q=${encodeURIComponent(rawCmd.trim())}`, "_blank");
+      lastExecutedTime = now;
+      return true;
+    }
+
+    return false;
   }
 
-  // ৫. ভয়েস রিকগনিশন চালু রাখা
+  // ৫. আল্ট্রা-ফাস্ট রিয়েল-টাইম ভয়েস রিকগনিশন (interimResults = true)
   function startVoiceRecognition() {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
@@ -295,17 +313,22 @@
     recognition = new SpeechRecognition();
     recognition.lang = "en-US";
     recognition.continuous = true;
-    recognition.interimResults = false;
+    recognition.interimResults = true; // কথা বলার সাথে সাথেই লাইভ ধরবে!
 
     recognition.onresult = (event) => {
       const last = event.results.length - 1;
-      const transcript = event.results[last][0].transcript;
-      setFeedback(`🎙️ "${transcript.trim()}"`, "#facc15");
-      processUniversalCommand(transcript);
+      const result = event.results[last];
+      const transcript = result[0].transcript;
+      const isFinal = result.isFinal;
+
+      setFeedback(`🎙️ "${transcript.trim()}"`, isFinal ? "#22c55e" : "#facc15");
+      processSmartCommand(transcript, isFinal);
     };
 
     recognition.onerror = (e) => {
-      if (e.error !== "no-speech") console.warn("VoxClick Voice:", e.error);
+      if (e.error !== "no-speech" && e.error !== "aborted") {
+        console.warn("VoxClick Voice:", e.error);
+      }
     };
 
     recognition.onend = () => {
@@ -385,7 +408,7 @@
       videoEl.srcObject = videoStream;
       isActive = true;
       hud.classList.remove("hidden");
-      setFeedback("🟢 Listening! Try 'Open YouTube' or 'Read page'");
+      setFeedback("🟢 Turbo Mode Active!");
       startBlinkDetection();
       startVoiceRecognition();
       showClickableNumbers();
