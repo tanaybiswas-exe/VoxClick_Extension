@@ -69,7 +69,7 @@ Instead of adding bloated AI wrappers or heavy cloud backends, **VoxClick AI** p
 VoxClick is engineered as a lightweight **Chrome Extension (Manifest V3)** with zero external dependencies, ensuring full compatibility across websites without Content Security Policy (CSP) blocks.
 
 ```text
-voxclick-extension/
+VoxCick_Extension/
 ├── manifest.json       # Chrome Extension Manifest V3 configuration & permissions
 ├── content.js          # Core engine: Blink CV analyzer, Speech API, DOM overlay & TTS
 ├── styles.css          # Glassmorphic floating HUD & high-contrast target badges
@@ -85,15 +85,15 @@ voxclick-extension/
 
 1. **Clone or Download this Repository:**
    ```bash
-   git clone [https://github.com/your-username/voxclick-ai.git](https://github.com/your-username/voxclick-ai.git)
-   cd voxclick-ai
+   git clone [https://github.com/tanaybiswas-exe/VoxCick_Extension.git](https://github.com/tanaybiswas-exe/VoxCick_Extension.git)
+   cd VoxCick_Extension
    ```
 2. **Open Chrome Extensions Manager:**
    - Launch Google Chrome and navigate to `chrome://extensions/`
 3. **Enable Developer Mode:**
    - Toggle **Developer mode** ON in the top-right corner.
 4. **Load Unpacked Extension:**
-   - Click **Load unpacked** (top-left) and select the `voxclick-extension` folder.
+   - Click **Load unpacked** (top-left) and select the `VoxCick_Extension` folder.
    - *(Optional)* To test on local files like `demo.html`, click **Details** on the VoxClick card and enable **Allow access to file URLs**.
 5. **Activate Hands-Free Mode:**
    - Open any webpage (e.g., `wikipedia.org` or `demo.html`), click the **VoxClick AI** extension icon in the toolbar, and press **Start Hands-Free Mode**.
@@ -122,6 +122,8 @@ voxclick-extension/
 
 ## 👨‍💻 Author & Submission Info
 
+- **Developer:** [Tanay Biswas](https://github.com/tanaybiswas-exe)
+- **Repository:** [github.com/tanaybiswas-exe/VoxCick_Extension](https://github.com/tanaybiswas-exe/VoxCick_Extension)
 - **Event:** DIU Dev Meetup 2026 — **Devthon** (Solo Online Hackathon)
 - **Selected Theme:** `02 — The Reverse Hackathon`
 - **License:** MIT License — Free and open-source for accessibility innovation.
