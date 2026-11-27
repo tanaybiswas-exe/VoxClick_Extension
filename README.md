@@ -77,3 +77,51 @@ voxclick-extension/
 ├── popup.js            # Active tab state synchronization & toggle controller
 ├── demo.html           # Interactive playground for live testing & judging
 └── README.md           # Documentation & setup guide
+```
+
+---
+
+## 🚀 Quick Installation & Setup (2 Minutes)
+
+1. **Clone or Download this Repository:**
+   ```bash
+   git clone [https://github.com/your-username/voxclick-ai.git](https://github.com/your-username/voxclick-ai.git)
+   cd voxclick-ai
+   ```
+2. **Open Chrome Extensions Manager:**
+   - Launch Google Chrome and navigate to `chrome://extensions/`
+3. **Enable Developer Mode:**
+   - Toggle **Developer mode** ON in the top-right corner.
+4. **Load Unpacked Extension:**
+   - Click **Load unpacked** (top-left) and select the `voxclick-extension` folder.
+   - *(Optional)* To test on local files like `demo.html`, click **Details** on the VoxClick card and enable **Allow access to file URLs**.
+5. **Activate Hands-Free Mode:**
+   - Open any webpage (e.g., `wikipedia.org` or `demo.html`), click the **VoxClick AI** extension icon in the toolbar, and press **Start Hands-Free Mode**.
+   - Grant **Webcam** and **Microphone** permissions when prompted.
+
+---
+
+## 🎥 Demo Walkthrough (For Judges)
+
+1. Open `demo.html` or any live website (such as Wikipedia).
+2. Click **Start Hands-Free Mode** from the Chrome toolbar and place both hands behind your head.
+3. **Double Blink** to scroll down the page without touching the mouse.
+4. Say **"Read this page"** to hear the content narrated aloud, then say **"Stop reading"**.
+5. Say **"Show numbers"** followed by **"Click 2"** to trigger an interactive action hands-free.
+6. Say **"Open YouTube"** or **"Search Bangladesh tech news"** to launch a new tab purely by voice.
+
+---
+
+## 🔮 Future Roadmap
+
+- **Multi-Language Native Support:** Full Bengali voice command recognition (`bn-BD`) alongside English.
+- **Gaze-Based Cursor Tracking:** Micro-head and pupil tracking for pixel-level canvas drawing and gaming.
+- **Custom Voice Macros:** User-defined shortcuts to automate multi-step workflows in a single phrase.
+
+---
+
+## 👨‍💻 Author & Submission Info
+
+- **Event:** DIU Dev Meetup 2026 — **Devthon** (Solo Online Hackathon)
+- **Selected Theme:** `02 — The Reverse Hackathon`
+- **License:** MIT License — Free and open-source for accessibility innovation.
