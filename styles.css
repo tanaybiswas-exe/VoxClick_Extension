@@ -1,10 +1,10 @@
-/* VoxClick AI v4.0 — Tri-Modal (Eye + Voice + Air-Hand) Studio HUD */
+/* VoxClick AI v5.0 — Safe-Lock Tri-Modal HUD */
 #voxclick-hud {
   position: fixed;
   bottom: 22px;
   right: 22px;
-  width: 315px;
-  background: rgba(10, 15, 28, 0.92);
+  width: 320px;
+  background: rgba(10, 15, 28, 0.94);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   border: 1px solid rgba(56, 189, 248, 0.35);
@@ -13,8 +13,14 @@
   color: #f8fafc;
   font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
   z-index: 2147483647;
-  box-shadow: 0 20px 45px rgba(0, 0, 0, 0.65), 0 0 25px rgba(56, 189, 248, 0.15);
+  box-shadow: 0 20px 45px rgba(0, 0, 0, 0.7), 0 0 25px rgba(56, 189, 248, 0.15);
   user-select: none;
+  transition: opacity 0.25s ease;
+}
+
+#voxclick-hud.sleeping {
+  opacity: 0.72;
+  border-color: rgba(148, 163, 184, 0.35);
 }
 
 .vox-header {
@@ -31,7 +37,7 @@
   align-items: center;
   gap: 8px;
   font-weight: 700;
-  font-size: 13.5px;
+  font-size: 13px;
   color: #38bdf8;
 }
 
@@ -44,17 +50,45 @@
   animation: voxPulse 1.5s infinite;
 }
 
+#voxclick-hud.sleeping .vox-live-dot {
+  background: #f59e0b;
+  box-shadow: 0 0 10px #f59e0b;
+  animation: none;
+}
+
 @keyframes voxPulse {
   0%, 100% { transform: scale(1); opacity: 1; }
   50% { transform: scale(1.35); opacity: 0.6; }
+}
+
+.vox-header-btns {
+  display: flex;
+  gap: 6px;
+}
+
+.vox-mini-btn {
+  background: rgba(56, 189, 248, 0.15);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 7px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: 0.2s;
+}
+
+.vox-mini-btn:hover {
+  background: #0284c7;
+  color: #fff;
 }
 
 .vox-stop-btn {
   background: rgba(239, 68, 68, 0.18);
   color: #fca5a5;
   border: 1px solid rgba(239, 68, 68, 0.4);
-  border-radius: 8px;
-  padding: 3px 9px;
+  border-radius: 7px;
+  padding: 3px 8px;
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
@@ -98,7 +132,7 @@
 }
 
 #vox-blink-status {
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 600;
   color: #a3e635;
 }
@@ -127,7 +161,7 @@
 }
 
 #vox-transcript {
-  font-size: 12.5px;
+  font-size: 12px;
   color: #f1f5f9;
   line-height: 1.35;
   min-height: 17px;
@@ -176,11 +210,10 @@
   width: 18px;
   height: 18px;
   border-color: #a3e635;
-  background: rgba(163, 230, 53, 0.65);
-  box-shadow: 0 0 25px #a3e635;
+  background: rgba(163, 230, 53, 0.75);
+  box-shadow: 0 0 28px #a3e635;
 }
 
-/* High-Contrast Numbered Smart Badges */
 .voxclick-badge {
   position: absolute;
   background: linear-gradient(135deg, #facc15, #f59e0b);
