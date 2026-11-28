@@ -1,97 +1,159 @@
-/* VoxClick Floating HUD Overlay */
+/* VoxClick AI v3.0 — Studio-Grade Glassmorphic HUD */
 #voxclick-hud {
   position: fixed;
-  bottom: 20px;
-  right: 20px;
-  width: 240px;
-  background: rgba(15, 23, 42, 0.92);
-  backdrop-filter: blur(12px);
-  border: 1px solid rgba(56, 189, 248, 0.4);
-  border-radius: 16px;
-  padding: 12px;
+  bottom: 22px;
+  right: 22px;
+  width: 310px;
+  background: rgba(10, 15, 28, 0.92);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 18px;
+  padding: 14px 16px;
   color: #f8fafc;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
   z-index: 2147483647;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.4);
-  transition: all 0.3s ease;
-}
-
-#voxclick-hud.hidden {
-  display: none !important;
+  box-shadow: 0 20px 45px rgba(0, 0, 0, 0.65), 0 0 25px rgba(56, 189, 248, 0.15);
+  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+  user-select: none;
 }
 
 .vox-header {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  margin-bottom: 8px;
-  font-size: 13px;
+  justify-content: space-between;
+  margin-bottom: 10px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.15);
+}
+
+.vox-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-weight: 700;
+  font-size: 14px;
+  letter-spacing: 0.3px;
   color: #38bdf8;
 }
 
-.vox-status-dot {
-  width: 8px;
-  height: 8px;
-  background: #22c55e;
+.vox-live-dot {
+  width: 9px;
+  height: 9px;
   border-radius: 50%;
-  display: inline-block;
-  box-shadow: 0 0 8px #22c55e;
+  background: #22c55e;
+  box-shadow: 0 0 10px #22c55e;
   animation: voxPulse 1.5s infinite;
 }
 
 @keyframes voxPulse {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.4; }
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.35); opacity: 0.6; }
 }
 
-#voxclick-video-wrap {
-  position: relative;
-  width: 100%;
-  height: 110px;
+.vox-stop-btn {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.4);
+  border-radius: 8px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: 0.2s;
+}
+
+.vox-stop-btn:hover {
+  background: #ef4444;
+  color: #fff;
+}
+
+.vox-vision-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+#voxclick-cam-preview {
+  width: 78px;
+  height: 56px;
   border-radius: 10px;
-  overflow: hidden;
+  object-fit: cover;
+  transform: scaleX(-1);
+  border: 1.5px solid rgba(56, 189, 248, 0.5);
   background: #020617;
+}
+
+.vox-eye-stats {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.vox-stat-label {
+  font-size: 11px;
+  color: #94a3b8;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+#vox-blink-status {
+  font-size: 13px;
+  font-weight: 600;
+  color: #a3e635;
+}
+
+.vox-voice-box {
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 12px;
+  padding: 9px 12px;
   margin-bottom: 8px;
 }
 
-#voxclick-webcam {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  transform: scaleX(-1);
-}
-
-.vox-badge-info {
+.vox-voice-header {
+  display: flex;
+  justify-content: space-between;
   font-size: 11px;
-  line-height: 1.4;
-  color: #cbd5e1;
-  background: rgba(30, 41, 59, 0.8);
-  padding: 6px 8px;
-  border-radius: 8px;
-  margin-bottom: 6px;
-}
-
-#vox-feedback {
-  font-size: 12px;
+  color: #38bdf8;
+  margin-bottom: 4px;
   font-weight: 600;
-  color: #a3e635;
-  text-align: center;
-  min-height: 18px;
 }
 
-/* Number Overlay Badges for Voice Click */
-.vox-number-tag {
+#vox-transcript {
+  font-size: 13px;
+  color: #f1f5f9;
+  line-height: 1.35;
+  min-height: 18px;
+  word-break: break-word;
+}
+
+#vox-action-toast {
+  font-size: 11.5px;
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.12);
+  border-radius: 8px;
+  padding: 5px 9px;
+  text-align: center;
+  font-weight: 600;
+}
+
+/* High-Contrast Numbered Smart Badges */
+.voxclick-badge {
   position: absolute;
-  background: #facc15;
-  color: #0f172a;
-  font-size: 12px;
+  background: linear-gradient(135deg, #facc15, #f59e0b);
+  color: #090d16;
+  font-family: 'Segoe UI', system-ui, sans-serif;
   font-weight: 800;
-  padding: 2px 6px;
+  font-size: 12px;
+  line-height: 1;
+  padding: 3px 6px;
   border-radius: 6px;
-  border: 1.5px solid #0f172a;
-  box-shadow: 0 2px 6px rgba(0,0,0,0.35);
-  z-index: 2147483646;
+  border: 1.5px solid #090d16;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+  z-index: 2147483645;
   pointer-events: none;
-  font-family: monospace;
+  transform: translate(-35%, -35%);
 }
