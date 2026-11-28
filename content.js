@@ -1,449 +1,577 @@
 (() => {
-  if (window.__VOXCLICK_INITIALIZED__) return;
-  window.__VOXCLICK_INITIALIZED__ = true;
+  if (window.__voxClickInitialized) return;
+  window.__voxClickInitialized = true;
 
-  let isActive = false;
-  let videoStream = null;
+  let isRunning = false;
+  let mediaStream = null;
   let recognition = null;
-  let clickableMap = new Map();
-  let blinkHistory = [];
-  let eyeClosedStart = null;
-  let baselineBrightness = null;
-  let animationFrameId = null;
-  let currentZoom = 100;
-  let lastExecutedTime = 0;
+  let blinkInterval = null;
+  let badgeElements = [];
+  let targetMap = new Map();
+  let numbersVisible = false;
+  let lastCommandTime = 0;
 
-  // ১. ফ্লোটিং HUD তৈরি করা
-  const hud = document.createElement("div");
-  hud.id = "voxclick-hud";
-  hud.classList.add("hidden");
-  hud.innerHTML = `
-    <div class="vox-header">
-      <span><span class="vox-status-dot"></span> VoxClick Turbo</span>
-      <span style="font-size:10px; color:#22c55e;">INSTANT AI</span>
-    </div>
-    <div id="voxclick-video-wrap">
-      <video id="voxclick-webcam" autoplay playsinline muted></video>
-    </div>
-    <div class="vox-badge-info">
-      ⚡ <b>Speak Naturally (EN / বাংলিশ):</b><br>
-      • <i>"Open YouTube" / "ইউটিউব খোলো"</i><br>
-      • <i>"Search [topic]" / "সার্চ করো..."</i><br>
-      • <i>"Read page" / "পড়ে শোনাও"</i><br>
-      • <i>"Scroll down/up" / "নিচে নামো"</i><br>
-      • <i>"Click [name or number]"</i>
-    </div>
-    <div id="vox-feedback">Ready & Listening...</div>
-  `;
-  document.body.appendChild(hud);
+  // Eye-Blink State
+  let baselineLuma = null;
+  let eyeClosedStart = 0;
+  let isEyeClosed = false;
+  let lastBlinkTime = 0;
+  let blinkCount = 0;
 
-  const videoEl = document.getElementById("voxclick-webcam");
-  const feedbackEl = document.getElementById("vox-feedback");
+  // 1. Check Global State on Every Page Load (Ensures persistence across new tabs/pages!)
+  chrome.storage.local.get(["voxEnabled"], (res) => {
+    if (res.voxEnabled) {
+      startVoxClick();
+    }
+  });
 
-  function setFeedback(text, color = "#a3e635") {
-    feedbackEl.textContent = text;
-    feedbackEl.style.color = color;
-  }
+  // 2. Sync across tab switches & popup toggles
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (msg.type === "SYNC_STATE") {
+      if (msg.enabled && !isRunning) {
+        startVoxClick();
+      } else if (!msg.enabled && isRunning) {
+        stopVoxClick();
+      }
+    }
+  });
 
-  // ২. পেজের সব ক্লিকেবল এলিমেন্টে নম্বর ব্যাজ বসানো
-  function showClickableNumbers() {
-    clearNumbers();
-    const elements = document.querySelectorAll(
-      'a, button, input, textarea, select, [role="button"]'
-    );
-    let index = 1;
-
-    elements.forEach((el) => {
-      const rect = el.getBoundingClientRect();
-      if (
-        rect.width > 0 &&
-        rect.height > 0 &&
-        rect.top >= 0 &&
-        rect.bottom <= window.innerHeight
-      ) {
-        const tag = document.createElement("span");
-        tag.className = "vox-number-tag";
-        tag.textContent = index;
-        tag.style.top = `${window.scrollY + rect.top - 8}px`;
-        tag.style.left = `${window.scrollX + rect.left - 8}px`;
-        document.body.appendChild(tag);
-
-        clickableMap.set(index, el);
-        index++;
+  // Pause mic/cam when tab is in background, auto-resume when tab becomes active!
+  document.addEventListener("visibilitychange", () => {
+    chrome.storage.local.get(["voxEnabled"], (res) => {
+      if (!res.voxEnabled) return;
+      if (document.hidden) {
+        cleanupMediaOnly();
+      } else if (!isRunning) {
+        startVoxClick();
       }
     });
+  });
 
-    setFeedback(`🔢 ${index - 1} targets ready`, "#38bdf8");
+  function createHUD() {
+    if (document.getElementById("voxclick-hud")) return;
+    const hud = document.createElement("div");
+    hud.id = "voxclick-hud";
+    hud.innerHTML = `
+      <div class="vox-header">
+        <div class="vox-brand">
+          <span class="vox-live-dot"></span>
+          <span>VoxClick AI • Active</span>
+        </div>
+        <button class="vox-stop-btn" id="vox-hud-stop">Stop</button>
+      </div>
+      <div class="vox-vision-row">
+        <video id="voxclick-cam-preview" autoplay muted playsinline></video>
+        <div class="vox-eye-stats">
+          <span class="vox-stat-label">Eye Gesture Engine</span>
+          <span id="vox-blink-status">👁️ Calibrating...</span>
+          <span style="font-size:10.5px;color:#64748b;">2x Blink: Down • 1.2s Hold: Up</span>
+        </div>
+      </div>
+      <div class="vox-voice-box">
+        <div class="vox-voice-header">
+          <span>🎙️ Voice Agent</span>
+          <span>Listening</span>
+        </div>
+        <div id="vox-transcript">Say "Show numbers", "Scroll down", or "Open YouTube"...</div>
+      </div>
+      <div id="vox-action-toast">⚡ Zero-Touch Mode Ready</div>
+    `;
+    document.body.appendChild(hud);
+
+    document.getElementById("vox-hud-stop").addEventListener("click", () => {
+      chrome.runtime.sendMessage({ type: "SET_GLOBAL_STATE", enabled: false });
+      stopVoxClick();
+    });
   }
 
-  function clearNumbers() {
-    document.querySelectorAll(".vox-number-tag").forEach((t) => t.remove());
-    clickableMap.clear();
+  function setToast(text) {
+    const el = document.getElementById("vox-action-toast");
+    if (el) el.textContent = text;
   }
 
-  // ৩. পেজ পড়ে শোনানো (Text-to-Speech)
-  function readPageAloud() {
+  function setTranscript(text) {
+    const el = document.getElementById("vox-transcript");
+    if (el) el.textContent = text;
+  }
+
+  async function startVoxClick() {
+    if (isRunning) return;
+    isRunning = true;
+    createHUD();
+    startVoiceEngine();
+    await startBlinkEngine();
+  }
+
+  function cleanupMediaOnly() {
+    isRunning = false;
+    if (blinkInterval) clearInterval(blinkInterval);
+    if (mediaStream) {
+      mediaStream.getTracks().forEach((t) => t.stop());
+      mediaStream = null;
+    }
+    if (recognition) {
+      try { recognition.onend = null; recognition.stop(); } catch (e) {}
+      recognition = null;
+    }
+  }
+
+  function stopVoxClick() {
+    cleanupMediaOnly();
+    clearBadges();
     window.speechSynthesis.cancel();
-    const mainContent = document.querySelector("article, main") || document.body;
-    const paragraphs = Array.from(mainContent.querySelectorAll("h1, h2, p"))
-      .map((el) => el.innerText.trim())
-      .filter((txt) => txt.length > 15)
-      .slice(0, 15)
-      .join(". ");
-
-    const textToRead = paragraphs || document.body.innerText.slice(0, 1500);
-    if (!textToRead) {
-      setFeedback("⚠️ Nothing to read here", "#f87171");
-      return;
-    }
-
-    const utterance = new SpeechSynthesisUtterance(textToRead);
-    utterance.rate = 1.05;
-    utterance.onstart = () => setFeedback("🔊 Reading aloud...", "#38bdf8");
-    utterance.onend = () => setFeedback("✅ Done reading", "#a3e635");
-    window.speechSynthesis.speak(utterance);
+    const hud = document.getElementById("voxclick-hud");
+    if (hud) hud.remove();
   }
 
-  function stopReading() {
-    window.speechSynthesis.cancel();
-    setFeedback("🔇 Stopped reading", "#facc15");
-  }
-
-  // ৪. স্মার্ট ন্যাচারাল ল্যাঙ্গুয়েজ ও ইন্টেন্ট প্রসেসর (সব ধরনের কথা বুঝবে)
-  function processSmartCommand(rawCmd, isFinal) {
-    const cmd = rawCmd.trim().toLowerCase();
-    const now = Date.now();
-
-    // ডুপ্লিকেট ট্রিগার আটকাতে ৭০০ms কুলডাউন
-    if (now - lastExecutedTime < 700) return false;
-
-    // --- ইনস্ট্যান্ট অ্যাকশন (কথা শেষ হওয়ার আগেই কাজ করবে) ---
-    if (cmd.includes("scroll down") || cmd.includes("go down") || cmd.includes("move down") || cmd.includes("niche")) {
-      window.scrollBy({ top: 500, behavior: "smooth" });
-      lastExecutedTime = now;
-      return true;
-    }
-    if (cmd.includes("scroll up") || cmd.includes("go up") || cmd.includes("move up") || cmd.includes("upore")) {
-      window.scrollBy({ top: -500, behavior: "smooth" });
-      lastExecutedTime = now;
-      return true;
-    }
-    if (cmd.includes("stop reading") || cmd.includes("stop speaking") || cmd.includes("quiet") || cmd.includes("thamo")) {
-      stopReading();
-      lastExecutedTime = now;
-      return true;
-    }
-    if (cmd.includes("read") || cmd.includes("poro") || cmd.includes("shonao")) {
-      readPageAloud();
-      lastExecutedTime = now;
-      return true;
-    }
-    if (cmd.includes("go back") || cmd.includes("previous page") || cmd.includes("pichone")) {
-      window.history.back();
-      lastExecutedTime = now;
-      return true;
-    }
-    if (cmd.includes("reload") || cmd.includes("refresh")) {
-      location.reload();
-      lastExecutedTime = now;
-      return true;
-    }
-    if (cmd.includes("show number") || cmd.includes("numbers") || cmd.includes("show link")) {
-      showClickableNumbers();
-      lastExecutedTime = now;
-      return true;
-    }
-    if (cmd.includes("hide number") || cmd.includes("clear")) {
-      clearNumbers();
-      lastExecutedTime = now;
-      return true;
-    }
-    if (cmd.includes("zoom in") || cmd.includes("boro koro")) {
-      currentZoom += 15;
-      document.body.style.zoom = `${currentZoom}%`;
-      setFeedback(`🔎 Zoom: ${currentZoom}%`);
-      lastExecutedTime = now;
-      return true;
-    }
-    if (cmd.includes("zoom out") || cmd.includes("choto koro")) {
-      currentZoom = Math.max(50, currentZoom - 15);
-      document.body.style.zoom = `${currentZoom}%`;
-      setFeedback(`🔎 Zoom: ${currentZoom}%`);
-      lastExecutedTime = now;
-      return true;
-    }
-
-    // --- যেসব কমান্ডে পুরো বাক্য শোনা জরুরি (যেমন: সার্চ, টাইপ বা ওপেন) ---
-    if (!isFinal) return false;
-
-    // ১) যেকোনো ওয়েবসাইট ওপেন করা ("Can you open youtube", "Open facebook please", "youtube kholo")
-    if (cmd.includes("open ") || cmd.includes("go to ") || cmd.includes("visit ") || cmd.includes("kholo")) {
-      let target = cmd
-        .replace(/.*(open|go to|visit)\s+/, "")
-        .replace(/\s*(please|now|tab|website|site|kholo).*/g, "")
-        .trim();
-
-      const shortcuts = {
-        youtube: "https://www.youtube.com",
-        google: "https://www.google.com",
-        facebook: "https://www.facebook.com",
-        github: "https://github.com",
-        wikipedia: "https://www.wikipedia.org",
-        gmail: "https://mail.google.com",
-        chatgpt: "https://chatgpt.com",
-        linkedin: "https://www.linkedin.com",
-        instagram: "https://www.instagram.com"
-      };
-
-      let url = shortcuts[target];
-      if (!url && target) {
-        url = target.includes(".")
-          ? (target.startsWith("http") ? target : `https://${target.replace(/\s+/g, "")}`)
-          : `https://www.google.com/search?q=${encodeURIComponent(target)}`;
-      }
-      if (url) {
-        setFeedback(`🌐 Opening ${target}...`, "#38bdf8");
-        window.open(url, "_blank");
-        lastExecutedTime = now;
-        return true;
-      }
-    }
-
-    // ২) যেকোনো কিছু গুগল বা ইউটিউবে সার্চ করা
-    if (cmd.includes("search") || cmd.includes("google") || cmd.includes("find")) {
-      const query = cmd
-        .replace(/.*(search for|search|google|find)\s+/, "")
-        .replace(/\s*(on google|on youtube|please).*/g, "")
-        .trim();
-
-      if (query) {
-        const searchUrl = cmd.includes("youtube")
-          ? `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}`
-          : `https://www.google.com/search?q=${encodeURIComponent(query)}`;
-        setFeedback(`🔍 Searching: "${query}"`, "#38bdf8");
-        window.open(searchUrl, "_blank");
-        lastExecutedTime = now;
-        return true;
-      }
-    }
-
-    // ৩) যেকোনো বক্সে টাইপ করা ("Type hello", "Write my name is...")
-    if (cmd.startsWith("type ") || cmd.startsWith("write ") || cmd.startsWith("likho ")) {
-      const textToType = rawCmd.replace(/^(type|write|likho)\s+/i, "").trim();
-      let activeEl = document.activeElement;
-      if (!activeEl || (activeEl.tagName !== "INPUT" && activeEl.tagName !== "TEXTAREA")) {
-        activeEl = document.querySelector('input[type="text"], input[type="search"], input:not([type]), textarea');
-      }
-      if (activeEl) {
-        activeEl.focus();
-        activeEl.value = textToType;
-        activeEl.dispatchEvent(new Event("input", { bubbles: true }));
-        setFeedback(`✍️ Typed: "${textToType}"`, "#22c55e");
-        lastExecutedTime = now;
-        return true;
-      }
-    }
-
-    // ৪) ক্লিক করা ("Click 2", "Press submit", বা সরাসরি বাটনের নাম বললেই ক্লিক হবে!)
-    const wordToNum = {
-      one: 1, two: 2, three: 3, four: 4, five: 5,
-      six: 6, seven: 7, eight: 8, nine: 9, ten: 10
-    };
-    let targetNum = null;
-    const digitMatch = cmd.match(/\d+/);
-    if (digitMatch) {
-      targetNum = parseInt(digitMatch[0], 10);
-    } else {
-      for (const [word, num] of Object.entries(wordToNum)) {
-        if (new RegExp(`\\b${word}\\b`).test(cmd)) {
-          targetNum = num;
-          break;
-        }
-      }
-    }
-
-    if (targetNum && clickableMap.has(targetNum)) {
-      const targetEl = clickableMap.get(targetNum);
-      targetEl.focus();
-      targetEl.click();
-      setFeedback(`✅ Clicked #${targetNum}`, "#22c55e");
-      setTimeout(showClickableNumbers, 600);
-      lastExecutedTime = now;
-      return true;
-    }
-
-    // "Click" না বলেও সরাসরি পেজের কোনো বাটন বা লিংকের নাম বললে তা খুঁজে ক্লিক করবে!
-    const cleanTarget = cmd.replace(/^(click|press|select|tap)\s+/, "").trim();
-    if (cleanTarget.length >= 2) {
-      const allClickables = Array.from(
-        document.querySelectorAll('a, button, input[type="submit"], input[type="button"], [role="button"]')
-      );
-      const match = allClickables.find((el) => {
-        const text = (el.innerText || el.value || el.getAttribute("aria-label") || "").toLowerCase();
-        return text && text.includes(cleanTarget);
+  // ==================== EYE-BLINK COMPUTER VISION ENGINE ====================
+  async function startBlinkEngine() {
+    const video = document.getElementById("voxclick-cam-preview");
+    const statusEl = document.getElementById("vox-blink-status");
+    try {
+      mediaStream = await navigator.mediaDevices.getUserMedia({
+        video: { width: 160, height: 120, facingMode: "user" },
+        audio: false
       });
-      if (match) {
-        match.focus();
-        match.click();
-        setFeedback(`✅ Clicked "${cleanTarget}"`, "#22c55e");
-        lastExecutedTime = now;
-        return true;
-      }
-    }
+      if (video) video.srcObject = mediaStream;
 
-    // ৫) যদি উপরের কোনো কমান্ডের সাথে না মেলে, তবে সরাসরি গুগলে সার্চ করে উত্তর দেখাবে!
-    if (cmd.split(" ").length >= 2) {
-      setFeedback(`🤖 Searching web for: "${rawCmd.trim()}"`, "#38bdf8");
-      window.open(`https://www.google.com/search?q=${encodeURIComponent(rawCmd.trim())}`, "_blank");
-      lastExecutedTime = now;
-      return true;
-    }
+      const canvas = document.createElement("canvas");
+      canvas.width = 64;
+      canvas.height = 48;
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
 
-    return false;
+      baselineLuma = null;
+      if (statusEl) statusEl.textContent = "👁️ Ready (Blink to Scroll)";
+
+      blinkInterval = setInterval(() => {
+        if (!video || video.readyState < 2) return;
+        ctx.drawImage(video, 0, 0, 64, 48);
+        // Analyze central upper region (eye band)
+        const frame = ctx.getImageData(16, 12, 32, 16).data;
+        let sum = 0;
+        for (let i = 0; i < frame.length; i += 4) {
+          sum += 0.299 * frame[i] + 0.587 * frame[i + 1] + 0.114 * frame[i + 2];
+        }
+        const avgLuma = sum / (frame.length / 4);
+
+        if (baselineLuma === null) {
+          baselineLuma = avgLuma;
+          return;
+        }
+
+        const diff = Math.abs(avgLuma - baselineLuma);
+        const now = Date.now();
+
+        // Detect eye closure spike
+        if (diff > 6.5) {
+          if (!isEyeClosed) {
+            isEyeClosed = true;
+            eyeClosedStart = now;
+          }
+        } else {
+          if (isEyeClosed) {
+            const duration = now - eyeClosedStart;
+            isEyeClosed = false;
+
+            // Long Blink (1.1s - 3.2s) -> Scroll UP
+            if (duration >= 1100 && duration <= 3200) {
+              window.scrollBy({ top: -480, behavior: "smooth" });
+              if (statusEl) statusEl.textContent = "⬆️ Long Blink: Scrolled Up";
+              setToast("👁️ Long Blink → Scrolled Up");
+              blinkCount = 0;
+            }
+            // Quick Blink (90ms - 650ms) -> Check Double Blink -> Scroll DOWN
+            else if (duration >= 90 && duration < 650) {
+              if (now - lastBlinkTime < 900) {
+                blinkCount++;
+              } else {
+                blinkCount = 1;
+              }
+              lastBlinkTime = now;
+
+              if (blinkCount >= 2) {
+                window.scrollBy({ top: 480, behavior: "smooth" });
+                if (statusEl) statusEl.textContent = "⬇️ Double Blink: Scrolled Down";
+                setToast("👁️ Double Blink → Scrolled Down");
+                blinkCount = 0;
+              }
+            }
+          }
+          // Smoothly adapt baseline to ambient lighting
+          baselineLuma = baselineLuma * 0.92 + avgLuma * 0.08;
+        }
+      }, 60);
+    } catch (err) {
+      if (statusEl) statusEl.textContent = "⚠️ Cam Blocked (Voice Active)";
+    }
   }
 
-  // ৫. আল্ট্রা-ফাস্ট রিয়েল-টাইম ভয়েস রিকগনিশন (interimResults = true)
-  function startVoiceRecognition() {
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      setFeedback("⚠️ Speech API not supported", "#f87171");
+  // ==================== UNIVERSAL VOICE AGENT ====================
+  function startVoiceEngine() {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      setTranscript("Speech API not supported in this browser.");
       return;
     }
 
-    recognition = new SpeechRecognition();
-    recognition.lang = "en-US";
+    recognition = new SpeechRec();
     recognition.continuous = true;
-    recognition.interimResults = true; // কথা বলার সাথে সাথেই লাইভ ধরবে!
+    recognition.interimResults = true;
+    recognition.lang = "en-US";
 
     recognition.onresult = (event) => {
-      const last = event.results.length - 1;
-      const result = event.results[last];
-      const transcript = result[0].transcript;
-      const isFinal = result.isFinal;
+      let interim = "";
+      let finalStr = "";
 
-      setFeedback(`🎙️ "${transcript.trim()}"`, isFinal ? "#22c55e" : "#facc15");
-      processSmartCommand(transcript, isFinal);
-    };
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const text = event.results[i][0].transcript;
+        if (event.results[i].isFinal) {
+          finalStr += text;
+        } else {
+          interim += text;
+        }
+      }
 
-    recognition.onerror = (e) => {
-      if (e.error !== "no-speech" && e.error !== "aborted") {
-        console.warn("VoxClick Voice:", e.error);
+      const display = (finalStr || interim).trim();
+      if (display) setTranscript(`"${display}"`);
+
+      // Instant execution on clear short commands, or full execution on final result
+      if (finalStr) {
+        processVoiceCommand(finalStr.toLowerCase().trim(), true);
+      } else if (interim) {
+        processVoiceCommand(interim.toLowerCase().trim(), false);
       }
     };
 
     recognition.onend = () => {
-      if (isActive) {
-        try { recognition.start(); } catch (_) {}
+      if (isRunning) {
+        try { recognition.start(); } catch (e) {}
       }
     };
 
-    try { recognition.start(); } catch (_) {}
+    try { recognition.start(); } catch (e) {}
   }
 
-  // ৬. আই-ব্লিংক স্ক্রল ইঞ্জিন
-  function startBlinkDetection() {
-    const canvas = document.createElement("canvas");
-    const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    canvas.width = 80;
-    canvas.height = 60;
+  function processVoiceCommand(cmd, isFinal) {
+    const now = Date.now();
+    // Prevent duplicate firing within 900ms
+    if (now - lastCommandTime < 900) return;
 
-    function analyzeFrame() {
-      if (!isActive) return;
-
-      if (videoEl.readyState === videoEl.HAVE_ENOUGH_DATA) {
-        ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
-        const frame = ctx.getImageData(20, 15, 40, 20).data;
-        let totalLum = 0;
-        for (let i = 0; i < frame.length; i += 4) {
-          totalLum += 0.299 * frame[i] + 0.587 * frame[i + 1] + 0.114 * frame[i + 2];
-        }
-        const avgLum = totalLum / (frame.length / 4);
-
-        if (baselineBrightness === null) {
-          baselineBrightness = avgLum;
-        } else {
-          const diff = Math.abs(avgLum - baselineBrightness);
-          const now = Date.now();
-
-          if (diff > 6.5) {
-            if (!eyeClosedStart) eyeClosedStart = now;
-          } else {
-            if (eyeClosedStart) {
-              const duration = now - eyeClosedStart;
-              eyeClosedStart = null;
-
-              if (duration >= 1100 && duration <= 3000) {
-                window.scrollBy({ top: -450, behavior: "smooth" });
-                setFeedback("😌 Long Blink → Scrolled UP", "#38bdf8");
-                blinkHistory = [];
-              } else if (duration >= 120 && duration < 700) {
-                blinkHistory.push(now);
-                blinkHistory = blinkHistory.filter((t) => now - t < 900);
-
-                if (blinkHistory.length >= 2) {
-                  window.scrollBy({ top: 450, behavior: "smooth" });
-                  setFeedback("👁️ Double Blink → Scrolled DOWN", "#a3e635");
-                  blinkHistory = [];
-                }
-              }
-            }
-            baselineBrightness = baselineBrightness * 0.95 + avgLum * 0.05;
-          }
-        }
-      }
-      animationFrameId = requestAnimationFrame(analyzeFrame);
+    // 1. Instant Navigation & Scrolling (Works immediately even on interim!)
+    if (cmd.includes("scroll down") || cmd.includes("go down") || cmd.includes("নিচে")) {
+      lastCommandTime = now;
+      window.scrollBy({ top: 550, behavior: "smooth" });
+      setToast("⬇️ Scrolled Down");
+      return;
+    }
+    if (cmd.includes("scroll up") || cmd.includes("go up") || cmd.includes("উপরে")) {
+      lastCommandTime = now;
+      window.scrollBy({ top: -550, behavior: "smooth" });
+      setToast("⬆️ Scrolled Up");
+      return;
+    }
+    if (cmd.includes("scroll top") || cmd.includes("go to top") || cmd.includes("back to top")) {
+      lastCommandTime = now;
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      setToast("⏫ Top of Page");
+      return;
+    }
+    if (cmd.includes("scroll bottom") || cmd.includes("go to bottom")) {
+      lastCommandTime = now;
+      window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
+      setToast("⏬ Bottom of Page");
+      return;
+    }
+    if (cmd === "go back" || cmd === "back") {
+      lastCommandTime = now;
+      window.history.back();
+      setToast("◀️ Going Back");
+      return;
+    }
+    if (cmd === "go forward" || cmd === "forward") {
+      lastCommandTime = now;
+      window.history.forward();
+      setToast("▶️ Going Forward");
+      return;
+    }
+    if (cmd.includes("reload") || cmd.includes("refresh")) {
+      lastCommandTime = now;
+      setToast("🔄 Reloading...");
+      location.reload();
+      return;
     }
 
-    animationFrameId = requestAnimationFrame(analyzeFrame);
-  }
+    // 2. Smart Target Overlay ("Show numbers" / "Hide numbers")
+    if (cmd.includes("show number") || cmd.includes("show badge") || cmd.includes("show link")) {
+      lastCommandTime = now;
+      renderSmartBadges();
+      setToast(`🔢 Showing ${targetMap.size} Clickable Targets`);
+      return;
+    }
+    if (cmd.includes("hide number") || cmd.includes("clear number")) {
+      lastCommandTime = now;
+      clearBadges();
+      setToast("🙈 Numbers Hidden");
+      return;
+    }
 
-  // ৭. সিস্টেম অন/অফ কন্ট্রোল
-  async function enableVoxClick() {
-    if (isActive) return;
-    try {
-      videoStream = await navigator.mediaDevices.getUserMedia({
-        video: { width: 320, height: 240, facingMode: "user" },
-        audio: false
+    // 3. YouTube & Media Player Controls (Works seamlessly on YouTube!)
+    const videoEl = document.querySelector("video");
+    if (videoEl) {
+      if (cmd === "pause" || cmd.includes("pause video") || cmd.includes("stop video")) {
+        lastCommandTime = now;
+        videoEl.pause();
+        setToast("⏸️ Video Paused");
+        return;
+      }
+      if (cmd === "play" || cmd.includes("play video") || cmd.includes("resume video")) {
+        lastCommandTime = now;
+        videoEl.play();
+        setToast("▶️ Video Playing");
+        return;
+      }
+      if (cmd === "mute" || cmd.includes("mute video")) {
+        lastCommandTime = now;
+        videoEl.muted = true;
+        setToast("🔇 Video Muted");
+        return;
+      }
+      if (cmd === "unmute" || cmd.includes("unmute video")) {
+        lastCommandTime = now;
+        videoEl.muted = false;
+        setToast("🔊 Video Unmuted");
+        return;
+      }
+      if (cmd.includes("fullscreen") || cmd.includes("full screen")) {
+        lastCommandTime = now;
+        const fsBtn = document.querySelector(".ytp-fullscreen-button");
+        if (fsBtn) fsBtn.click();
+        else videoEl.requestFullscreen?.();
+        setToast("🖥️ Toggled Fullscreen");
+        return;
+      }
+      if (cmd.includes("skip ad") || cmd.includes("skip ads")) {
+        lastCommandTime = now;
+        const skipBtn = document.querySelector(".ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button");
+        if (skipBtn) {
+          skipBtn.click();
+          setToast("⏭️ Ad Skipped");
+        }
+        return;
+      }
+      if (cmd.includes("next video")) {
+        lastCommandTime = now;
+        const nextBtn = document.querySelector(".ytp-next-button");
+        if (nextBtn) nextBtn.click();
+        setToast("⏭️ Next Video");
+        return;
+      }
+    }
+
+    // Play specific video on YouTube ("Play first video" / "Play second video")
+    if (location.hostname.includes("youtube.com") && (cmd.includes("first video") || cmd.includes("second video") || cmd.includes("third video"))) {
+      lastCommandTime = now;
+      const videos = Array.from(document.querySelectorAll("a#video-title, a#video-title-link")).filter(el => el.offsetParent !== null);
+      let idx = 0;
+      if (cmd.includes("second")) idx = 1;
+      if (cmd.includes("third")) idx = 2;
+      if (videos[idx]) {
+        videos[idx].click();
+        setToast(`🎬 Playing Video #${idx + 1}`);
+        return;
+      }
+    }
+
+    // 4. Page Reader (Text-to-Speech)
+    if (cmd.includes("read page") || cmd.includes("read this page") || cmd.includes("read article")) {
+      lastCommandTime = now;
+      readPageAloud();
+      return;
+    }
+    if (cmd.includes("stop reading") || cmd.includes("be quiet") || cmd.includes("shut up")) {
+      lastCommandTime = now;
+      window.speechSynthesis.cancel();
+      setToast("🤫 Stopped Reading");
+      return;
+    }
+
+    // Require final speech result for multi-word queries (Search, Open, Type, Click)
+    if (!isFinal) return;
+
+    // 5. Open Any Website ("Open YouTube", "Open Facebook", "Open GitHub", etc.)
+    if (cmd.startsWith("open ") || cmd.startsWith("go to ")) {
+      lastCommandTime = now;
+      const site = cmd.replace(/^(open|go to)\s+/, "").trim();
+      const siteMap = {
+        youtube: "https://www.youtube.com",
+        google: "https://www.google.com",
+        github: "https://github.com",
+        facebook: "https://www.facebook.com",
+        wikipedia: "https://www.wikipedia.org",
+        gmail: "https://mail.google.com",
+        chatgpt: "https://chatgpt.com"
+      };
+      const targetUrl = siteMap[site] || (site.includes(".") ? `https://${site}` : `https://www.google.com/search?q=${encodeURIComponent(site)}`);
+      setToast(`🌐 Opening ${site}...`);
+      chrome.runtime.sendMessage({ type: "OPEN_NEW_TAB", url: targetUrl });
+      return;
+    }
+
+    // 6. Smart Search (Searches directly inside YouTube if on YouTube, otherwise Google!)
+    if (cmd.startsWith("search ") || cmd.startsWith("find ")) {
+      lastCommandTime = now;
+      const query = cmd.replace(/^(search for|search|find)\s+/, "").trim();
+      if (!query) return;
+
+      if (location.hostname.includes("youtube.com")) {
+        const ytInput = document.querySelector("input#search, input[name='search_query']");
+        if (ytInput) {
+          ytInput.focus();
+          ytInput.value = query;
+          ytInput.dispatchEvent(new Event("input", { bubbles: true }));
+          const form = ytInput.closest("form");
+          if (form) form.submit();
+          setToast(`🔍 YouTube Search: "${query}"`);
+          return;
+        }
+      }
+
+      setToast(`🔍 Searching: "${query}"`);
+      chrome.runtime.sendMessage({
+        type: "OPEN_NEW_TAB",
+        url: `https://www.google.com/search?q=${encodeURIComponent(query)}`
       });
-      videoEl.srcObject = videoStream;
-      isActive = true;
-      hud.classList.remove("hidden");
-      setFeedback("🟢 Turbo Mode Active!");
-      startBlinkDetection();
-      startVoiceRecognition();
-      showClickableNumbers();
-    } catch (err) {
-      alert("Please allow Webcam permission to use VoxClick.");
+      return;
     }
-  }
 
-  function disableVoxClick() {
-    isActive = false;
-    hud.classList.add("hidden");
-    clearNumbers();
-    window.speechSynthesis.cancel();
-    if (animationFrameId) cancelAnimationFrame(animationFrameId);
-    if (recognition) {
-      try { recognition.stop(); } catch (_) {}
-    }
-    if (videoStream) {
-      videoStream.getTracks().forEach((track) => track.stop());
-      videoStream = null;
-    }
-  }
+    // 7. Hands-Free Typing ("Type hello world" / "Write ...") & Press Enter
+    if (cmd.startsWith("type ") || cmd.startsWith("write ")) {
+      lastCommandTime = now;
+      const textToType = cmd.replace(/^(type|write)\s+/, "");
+      const active = document.activeElement;
+      const inputEl = (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA"))
+        ? active
+        : document.querySelector("input[type='text']:not([hidden]), input[type='search']:not([hidden]), textarea:not([hidden]), input:not([type])");
 
-  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-    if (msg.action === "TOGGLE_VOXCLICK") {
-      if (isActive) {
-        disableVoxClick();
-        sendResponse({ status: false });
+      if (inputEl) {
+        inputEl.focus();
+        inputEl.value = textToType;
+        inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+        inputEl.dispatchEvent(new Event("change", { bubbles: true }));
+        setToast(`⌨️ Typed: "${textToType}"`);
       } else {
-        enableVoxClick();
-        sendResponse({ status: true });
+        setToast("⚠️ No visible input field found");
       }
-    } else if (msg.action === "GET_STATUS") {
-      sendResponse({ status: isActive });
+      return;
     }
-    return true;
-  });
+
+    if (cmd.includes("press enter") || cmd === "submit" || cmd === "enter") {
+      lastCommandTime = now;
+      const active = document.activeElement;
+      if (active && active.form) {
+        active.form.submit();
+      } else if (active) {
+        active.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
+      }
+      setToast("↵ Pressed Enter");
+      return;
+    }
+
+    // 8. Click by Number ("Click 2") or by Visible Text ("Click Sign in")
+    const numMatch = cmd.match(/(?:click|select|open|press)\s*(?:number\s*)?(\d+|one|two|three|four|five|six|seven|eight|nine|ten)/);
+    if (numMatch) {
+      lastCommandTime = now;
+      const wordToNum = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+      const raw = numMatch[1];
+      const num = wordToNum[raw] || parseInt(raw, 10);
+
+      if (!numbersVisible) renderSmartBadges();
+      const target = targetMap.get(num);
+      if (target) {
+        target.scrollIntoView({ behavior: "smooth", block: "center" });
+        target.focus();
+        target.click();
+        setToast(`🎯 Clicked #${num}`);
+      } else {
+        setToast(`⚠️ Target #${num} not found`);
+      }
+      return;
+    }
+
+    if (cmd.startsWith("click ")) {
+      lastCommandTime = now;
+      const label = cmd.replace(/^click\s+/, "").trim();
+      const clickables = Array.from(document.querySelectorAll("a, button, [role='button'], input[type='submit']"));
+      const match = clickables.find((el) => {
+        if (el.offsetParent === null) return false;
+        const txt = (el.innerText || el.value || el.getAttribute("aria-label") || "").toLowerCase();
+        return txt.includes(label);
+      });
+      if (match) {
+        match.click();
+        setToast(`👆 Clicked "${label}"`);
+      } else {
+        setToast(`⚠️ "${label}" not found`);
+      }
+    }
+  }
+
+  // ==================== SMART TARGET OVERLAY ENGINE ====================
+  function clearBadges() {
+    badgeElements.forEach((b) => b.remove());
+    badgeElements = [];
+    targetMap.clear();
+    numbersVisible = false;
+  }
+
+  function renderSmartBadges() {
+    clearBadges();
+    const selectors = "a[href], button, input:not([type='hidden']), textarea, select, [role='button'], ytd-rich-item-renderer a#video-title";
+    const elements = Array.from(document.querySelectorAll(selectors));
+    let count = 1;
+
+    for (const el of elements) {
+      if (el.closest("#voxclick-hud")) continue;
+      const rect = el.getBoundingClientRect();
+      // Only number elements currently visible in the viewport
+      if (
+        rect.width > 12 &&
+        rect.height > 12 &&
+        rect.top >= 0 &&
+        rect.left >= 0 &&
+        rect.bottom <= window.innerHeight &&
+        rect.right <= window.innerWidth
+      ) {
+        const badge = document.createElement("div");
+        badge.className = "voxclick-badge";
+        badge.textContent = count;
+        badge.style.top = `${window.scrollY + rect.top + 6}px`;
+        badge.style.left = `${window.scrollX + rect.left + 6}px`;
+        document.body.appendChild(badge);
+
+        badgeElements.push(badge);
+        targetMap.set(count, el);
+        count++;
+        if (count > 50) break;
+      }
+    }
+    numbersVisible = true;
+  }
+
+  // ==================== TEXT-TO-SPEECH READER ====================
+  function readPageAloud() {
+    window.speechSynthesis.cancel();
+    const article = document.querySelector("article, main, #mw-content-text, .content") || document.body;
+    const paragraphs = Array.from(article.querySelectorAll("p, h1, h2"))
+      .map((p) => p.innerText.trim())
+      .filter((t) => t.length > 25)
+      .slice(0, 8)
+      .join(". ");
+
+    const text = paragraphs || document.title;
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.rate = 1.05;
+    window.speechSynthesis.speak(utterance);
+    setToast("🗣️ Reading Page Aloud...");
+  }
 })();
