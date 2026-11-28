@@ -1,19 +1,30 @@
 {
   "manifest_version": 3,
-  "name": "VoxClick — Full AI Voice & Eye Browser Agent",
-  "version": "2.0.0",
-  "description": "Control the entire browser hands-free: open any site, search, read pages aloud, type, scroll, and click via voice & eye gestures.",
-  "permissions": ["activeTab", "scripting", "tabs", "storage"],
+  "name": "VoxClick AI — Zero-Touch Web Agent",
+  "version": "3.0.0",
+  "description": "Universal hands-free browser agent powered by real-time eye-blink gestures and natural voice commands across all tabs.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
   "action": {
     "default_popup": "popup.html",
-    "default_title": "VoxClick AI Agent"
+    "default_title": "VoxClick AI Control Panel"
   },
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
       "js": ["content.js"],
       "css": ["styles.css"],
-      "run_at": "document_end"
+      "run_at": "document_idle"
     }
   ]
 }
