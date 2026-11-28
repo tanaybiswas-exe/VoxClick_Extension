@@ -5,7 +5,7 @@
   let isRunning = false;
   let mediaStream = null;
   let recognition = null;
-  let blinkInterval = null;
+  let visionInterval = null;
   let badgeElements = [];
   let targetMap = new Map();
   let numbersVisible = false;
@@ -18,37 +18,45 @@
   let lastBlinkTime = 0;
   let blinkCount = 0;
 
-  // 1. Check Global State on Every Page Load (Ensures persistence across new tabs/pages!)
+  // Air-Hand Gesture State
+  let handControlEnabled = true;
+  let cursorX = window.innerWidth / 2;
+  let cursorY = window.innerHeight / 2;
+  let baselineHandArea = null;
+  let fistHoldStart = 0;
+  let hoverTarget = null;
+  let hoverStart = 0;
+  let lastHandClickTime = 0;
+
+  // 1. Check Global State on Every Page Load
   chrome.storage.local.get(["voxEnabled"], (res) => {
-    if (res.voxEnabled) {
-      startVoxClick();
-    }
+    if (res.voxEnabled) startVoxClick();
   });
 
   // 2. Sync across tab switches & popup toggles
   chrome.runtime.onMessage.addListener((msg) => {
     if (msg.type === "SYNC_STATE") {
-      if (msg.enabled && !isRunning) {
-        startVoxClick();
-      } else if (!msg.enabled && isRunning) {
-        stopVoxClick();
-      }
+      if (msg.enabled && !isRunning) startVoxClick();
+      else if (!msg.enabled && isRunning) stopVoxClick();
     }
   });
 
-  // Pause mic/cam when tab is in background, auto-resume when tab becomes active!
+  // Pause media when tab is hidden, resume when active
   document.addEventListener("visibilitychange", () => {
     chrome.storage.local.get(["voxEnabled"], (res) => {
       if (!res.voxEnabled) return;
-      if (document.hidden) {
-        cleanupMediaOnly();
-      } else if (!isRunning) {
-        startVoxClick();
-      }
+      if (document.hidden) cleanupMediaOnly();
+      else if (!isRunning) startVoxClick();
     });
   });
 
   function createHUD() {
+    if (!document.getElementById("voxclick-air-cursor")) {
+      const cursor = document.createElement("div");
+      cursor.id = "voxclick-air-cursor";
+      document.body.appendChild(cursor);
+    }
+
     if (document.getElementById("voxclick-hud")) return;
     const hud = document.createElement("div");
     hud.id = "voxclick-hud";
@@ -56,16 +64,16 @@
       <div class="vox-header">
         <div class="vox-brand">
           <span class="vox-live-dot"></span>
-          <span>VoxClick AI • Active</span>
+          <span>VoxClick AI • Tri-Modal</span>
         </div>
         <button class="vox-stop-btn" id="vox-hud-stop">Stop</button>
       </div>
       <div class="vox-vision-row">
         <video id="voxclick-cam-preview" autoplay muted playsinline></video>
         <div class="vox-eye-stats">
-          <span class="vox-stat-label">Eye Gesture Engine</span>
-          <span id="vox-blink-status">👁️ Calibrating...</span>
-          <span style="font-size:10.5px;color:#64748b;">2x Blink: Down • 1.2s Hold: Up</span>
+          <span class="vox-stat-label">Eye & Air-Hand Vision</span>
+          <span id="vox-blink-status">👁️ Eye: Ready</span>
+          <span id="vox-hand-status">✋ Hand: Raise Hand to Move</span>
         </div>
       </div>
       <div class="vox-voice-box">
@@ -73,9 +81,9 @@
           <span>🎙️ Voice Agent</span>
           <span>Listening</span>
         </div>
-        <div id="vox-transcript">Say "Show numbers", "Scroll down", or "Open YouTube"...</div>
+        <div id="vox-transcript">Say "Show numbers", "Scroll down", or raise hand...</div>
       </div>
-      <div id="vox-action-toast">⚡ Zero-Touch Mode Ready</div>
+      <div id="vox-action-toast">⚡ Eye + Voice + Hand Active</div>
     `;
     document.body.appendChild(hud);
 
@@ -100,12 +108,12 @@
     isRunning = true;
     createHUD();
     startVoiceEngine();
-    await startBlinkEngine();
+    await startVisionEngine();
   }
 
   function cleanupMediaOnly() {
     isRunning = false;
-    if (blinkInterval) clearInterval(blinkInterval);
+    if (visionInterval) clearInterval(visionInterval);
     if (mediaStream) {
       mediaStream.getTracks().forEach((t) => t.stop());
       mediaStream = null;
@@ -121,13 +129,18 @@
     clearBadges();
     window.speechSynthesis.cancel();
     const hud = document.getElementById("voxclick-hud");
+    const cursor = document.getElementById("voxclick-air-cursor");
     if (hud) hud.remove();
+    if (cursor) cursor.remove();
   }
 
-  // ==================== EYE-BLINK COMPUTER VISION ENGINE ====================
-  async function startBlinkEngine() {
+  // ==================== COMBINED EYE-BLINK + AIR-HAND VISION ENGINE ====================
+  async function startVisionEngine() {
     const video = document.getElementById("voxclick-cam-preview");
-    const statusEl = document.getElementById("vox-blink-status");
+    const eyeStatusEl = document.getElementById("vox-blink-status");
+    const handStatusEl = document.getElementById("vox-hand-status");
+    const airCursor = document.getElementById("voxclick-air-cursor");
+
     try {
       mediaStream = await navigator.mediaDevices.getUserMedia({
         video: { width: 160, height: 120, facingMode: "user" },
@@ -136,83 +149,200 @@
       if (video) video.srcObject = mediaStream;
 
       const canvas = document.createElement("canvas");
-      canvas.width = 64;
-      canvas.height = 48;
+      const W = 80;
+      const H = 60;
+      canvas.width = W;
+      canvas.height = H;
       const ctx = canvas.getContext("2d", { willReadFrequently: true });
 
       baselineLuma = null;
-      if (statusEl) statusEl.textContent = "👁️ Ready (Blink to Scroll)";
+      baselineHandArea = null;
 
-      blinkInterval = setInterval(() => {
+      visionInterval = setInterval(() => {
         if (!video || video.readyState < 2) return;
-        ctx.drawImage(video, 0, 0, 64, 48);
-        // Analyze central upper region (eye band)
-        const frame = ctx.getImageData(16, 12, 32, 16).data;
-        let sum = 0;
-        for (let i = 0; i < frame.length; i += 4) {
-          sum += 0.299 * frame[i] + 0.587 * frame[i + 1] + 0.114 * frame[i + 2];
+        ctx.drawImage(video, 0, 0, W, H);
+        const imgData = ctx.getImageData(0, 0, W, H).data;
+        const now = Date.now();
+
+        // --- PART A: EYE-BLINK DETECTION (Center-Upper Zone) ---
+        let eyeLumaSum = 0;
+        let eyePixels = 0;
+        for (let y = 14; y < 32; y++) {
+          for (let x = 22; x < 58; x++) {
+            const idx = (y * W + x) * 4;
+            eyeLumaSum += 0.299 * imgData[idx] + 0.587 * imgData[idx + 1] + 0.114 * imgData[idx + 2];
+            eyePixels++;
+          }
         }
-        const avgLuma = sum / (frame.length / 4);
+        const avgEyeLuma = eyeLumaSum / eyePixels;
 
         if (baselineLuma === null) {
-          baselineLuma = avgLuma;
+          baselineLuma = avgEyeLuma;
+        } else {
+          const diff = Math.abs(avgEyeLuma - baselineLuma);
+          if (diff > 6.5) {
+            if (!isEyeClosed) {
+              isEyeClosed = true;
+              eyeClosedStart = now;
+            }
+          } else {
+            if (isEyeClosed) {
+              const duration = now - eyeClosedStart;
+              isEyeClosed = false;
+              if (duration >= 1100 && duration <= 3200) {
+                window.scrollBy({ top: -480, behavior: "smooth" });
+                if (eyeStatusEl) eyeStatusEl.textContent = "⬆️ Eye: Long Blink Up";
+                setToast("👁️ Long Blink → Scrolled Up");
+                blinkCount = 0;
+              } else if (duration >= 90 && duration < 650) {
+                blinkCount = (now - lastBlinkTime < 900) ? blinkCount + 1 : 1;
+                lastBlinkTime = now;
+                if (blinkCount >= 2) {
+                  window.scrollBy({ top: 480, behavior: "smooth" });
+                  if (eyeStatusEl) eyeStatusEl.textContent = "⬇️ Eye: Double Blink Down";
+                  setToast("👁️ Double Blink → Scrolled Down");
+                  blinkCount = 0;
+                }
+              }
+            }
+            baselineLuma = baselineLuma * 0.92 + avgEyeLuma * 0.08;
+          }
+        }
+
+        // --- PART B: AIR-HAND CURSOR & GESTURE CLICK (Side/Active Hand Zone) ---
+        if (!handControlEnabled) {
+          if (airCursor) airCursor.style.display = "none";
           return;
         }
 
-        const diff = Math.abs(avgLuma - baselineLuma);
-        const now = Date.now();
+        // Detect skin-tone pixels outside central face box to track raised hand cleanly
+        let sumX = 0;
+        let sumY = 0;
+        let handPixels = 0;
 
-        // Detect eye closure spike
-        if (diff > 6.5) {
-          if (!isEyeClosed) {
-            isEyeClosed = true;
-            eyeClosedStart = now;
+        for (let y = 4; y < H - 4; y++) {
+          for (let x = 4; x < W - 4; x++) {
+            // Skip central head/face zone so face doesn't hijack the hand cursor
+            if (x > 26 && x < 54 && y > 10 && y < 44) continue;
+
+            const idx = (y * W + x) * 4;
+            const r = imgData[idx];
+            const g = imgData[idx + 1];
+            const b = imgData[idx + 2];
+
+            // Universal YCbCr / RGB skin-tone heuristic
+            const isSkin =
+              r > 85 && g > 40 && b > 20 &&
+              r > g && r > b &&
+              Math.abs(r - g) > 12;
+
+            if (isSkin) {
+              // Mirror X coordinate so moving hand right moves cursor right
+              sumX += (W - x);
+              sumY += y;
+              handPixels++;
+            }
+          }
+        }
+
+        // Hand is raised and visible in frame
+        if (handPixels > 38) {
+          const normX = (sumX / handPixels) / W;
+          const normY = (sumY / handPixels) / H;
+
+          // Map active hand zone to full viewport with smooth easing
+          const targetX = Math.max(10, Math.min(window.innerWidth - 10, ((normX - 0.12) / 0.76) * window.innerWidth));
+          const targetY = Math.max(10, Math.min(window.innerHeight - 10, ((normY - 0.12) / 0.76) * window.innerHeight));
+
+          cursorX = cursorX * 0.65 + targetX * 0.35;
+          cursorY = cursorY * 0.65 + targetY * 0.35;
+
+          if (airCursor) {
+            airCursor.style.display = "block";
+            airCursor.style.left = `${cursorX}px`;
+            airCursor.style.top = `${cursorY}px`;
+          }
+
+          // Edge Auto-Scroll when hand moves to top or bottom edge
+          if (cursorY < 55) {
+            window.scrollBy({ top: -18, behavior: "auto" });
+            if (handStatusEl) handStatusEl.textContent = "✋ Hand: Scrolling Up";
+          } else if (cursorY > window.innerHeight - 55) {
+            window.scrollBy({ top: 18, behavior: "auto" });
+            if (handStatusEl) handStatusEl.textContent = "✋ Hand: Scrolling Down";
+          } else {
+            if (handStatusEl) handStatusEl.textContent = "✋ Hand: Tracking (Fist/Hold to Click)";
+          }
+
+          // Track open palm vs. closed fist area ratio for instant Fist-Click
+          if (baselineHandArea === null) {
+            baselineHandArea = handPixels;
+          } else if (handPixels > baselineHandArea) {
+            baselineHandArea = baselineHandArea * 0.9 + handPixels * 0.1;
+          }
+
+          const isFistClosed = handPixels < baselineHandArea * 0.56;
+          if (isFistClosed) {
+            if (!fistHoldStart) fistHoldStart = now;
+            if (now - fistHoldStart > 220 && now - lastHandClickTime > 1100) {
+              triggerAirClick(cursorX, cursorY, "✊ Fist Click");
+              lastHandClickTime = now;
+              fistHoldStart = 0;
+            }
+          } else {
+            fistHoldStart = 0;
+            baselineHandArea = baselineHandArea * 0.96 + handPixels * 0.04;
+          }
+
+          // Hover-Dwell Click (Hold hand steady on any link/button for 1.1s)
+          const elUnder = document.elementFromPoint(cursorX, cursorY);
+          const clickable = elUnder?.closest("a, button, input, [role='button'], ytd-rich-item-renderer a#video-title");
+          if (clickable && !clickable.closest("#voxclick-hud")) {
+            if (hoverTarget === clickable) {
+              if (now - hoverStart > 1100 && now - lastHandClickTime > 1200) {
+                triggerAirClick(cursorX, cursorY, "✋ Dwell Click");
+                lastHandClickTime = now;
+                hoverStart = now + 1000;
+              }
+            } else {
+              hoverTarget = clickable;
+              hoverStart = now;
+            }
+          } else {
+            hoverTarget = null;
           }
         } else {
-          if (isEyeClosed) {
-            const duration = now - eyeClosedStart;
-            isEyeClosed = false;
-
-            // Long Blink (1.1s - 3.2s) -> Scroll UP
-            if (duration >= 1100 && duration <= 3200) {
-              window.scrollBy({ top: -480, behavior: "smooth" });
-              if (statusEl) statusEl.textContent = "⬆️ Long Blink: Scrolled Up";
-              setToast("👁️ Long Blink → Scrolled Up");
-              blinkCount = 0;
-            }
-            // Quick Blink (90ms - 650ms) -> Check Double Blink -> Scroll DOWN
-            else if (duration >= 90 && duration < 650) {
-              if (now - lastBlinkTime < 900) {
-                blinkCount++;
-              } else {
-                blinkCount = 1;
-              }
-              lastBlinkTime = now;
-
-              if (blinkCount >= 2) {
-                window.scrollBy({ top: 480, behavior: "smooth" });
-                if (statusEl) statusEl.textContent = "⬇️ Double Blink: Scrolled Down";
-                setToast("👁️ Double Blink → Scrolled Down");
-                blinkCount = 0;
-              }
-            }
-          }
-          // Smoothly adapt baseline to ambient lighting
-          baselineLuma = baselineLuma * 0.92 + avgLuma * 0.08;
+          // Hand lowered -> hide cursor cleanly
+          if (airCursor) airCursor.style.display = "none";
+          if (handStatusEl) handStatusEl.textContent = "✋ Hand: Raise Hand to Control";
+          baselineHandArea = null;
+          hoverTarget = null;
         }
-      }, 60);
+      }, 50);
     } catch (err) {
-      if (statusEl) statusEl.textContent = "⚠️ Cam Blocked (Voice Active)";
+      if (eyeStatusEl) eyeStatusEl.textContent = "⚠️ Cam Blocked (Voice Active)";
+    }
+  }
+
+  function triggerAirClick(x, y, label) {
+    const airCursor = document.getElementById("voxclick-air-cursor");
+    if (airCursor) {
+      airCursor.classList.add("clicking");
+      setTimeout(() => airCursor.classList.remove("clicking"), 250);
+    }
+    const el = document.elementFromPoint(x, y);
+    if (el && !el.closest("#voxclick-hud")) {
+      const clickable = el.closest("a, button, input, textarea, [role='button']") || el;
+      clickable.focus?.();
+      clickable.click();
+      setToast(`${label} Triggered!`);
     }
   }
 
   // ==================== UNIVERSAL VOICE AGENT ====================
   function startVoiceEngine() {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRec) {
-      setTranscript("Speech API not supported in this browser.");
-      return;
-    }
+    if (!SpeechRec) return;
 
     recognition = new SpeechRec();
     recognition.continuous = true;
@@ -222,25 +352,16 @@
     recognition.onresult = (event) => {
       let interim = "";
       let finalStr = "";
-
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const text = event.results[i][0].transcript;
-        if (event.results[i].isFinal) {
-          finalStr += text;
-        } else {
-          interim += text;
-        }
+        if (event.results[i].isFinal) finalStr += text;
+        else interim += text;
       }
-
       const display = (finalStr || interim).trim();
       if (display) setTranscript(`"${display}"`);
 
-      // Instant execution on clear short commands, or full execution on final result
-      if (finalStr) {
-        processVoiceCommand(finalStr.toLowerCase().trim(), true);
-      } else if (interim) {
-        processVoiceCommand(interim.toLowerCase().trim(), false);
-      }
+      if (finalStr) processVoiceCommand(finalStr.toLowerCase().trim(), true);
+      else if (interim) processVoiceCommand(interim.toLowerCase().trim(), false);
     };
 
     recognition.onend = () => {
@@ -254,10 +375,23 @@
 
   function processVoiceCommand(cmd, isFinal) {
     const now = Date.now();
-    // Prevent duplicate firing within 900ms
     if (now - lastCommandTime < 900) return;
 
-    // 1. Instant Navigation & Scrolling (Works immediately even on interim!)
+    // Toggle Air-Hand by voice
+    if (cmd.includes("hand off") || cmd.includes("disable hand")) {
+      lastCommandTime = now;
+      handControlEnabled = false;
+      setToast("✋ Air-Hand Paused");
+      return;
+    }
+    if (cmd.includes("hand on") || cmd.includes("enable hand")) {
+      lastCommandTime = now;
+      handControlEnabled = true;
+      setToast("✋ Air-Hand Enabled");
+      return;
+    }
+
+    // Scrolling & History
     if (cmd.includes("scroll down") || cmd.includes("go down") || cmd.includes("নিচে")) {
       lastCommandTime = now;
       window.scrollBy({ top: 550, behavior: "smooth" });
@@ -301,7 +435,7 @@
       return;
     }
 
-    // 2. Smart Target Overlay ("Show numbers" / "Hide numbers")
+    // Smart Target Overlay
     if (cmd.includes("show number") || cmd.includes("show badge") || cmd.includes("show link")) {
       lastCommandTime = now;
       renderSmartBadges();
@@ -315,7 +449,7 @@
       return;
     }
 
-    // 3. YouTube & Media Player Controls (Works seamlessly on YouTube!)
+    // YouTube & Media Player Controls
     const videoEl = document.querySelector("video");
     if (videoEl) {
       if (cmd === "pause" || cmd.includes("pause video") || cmd.includes("stop video")) {
@@ -353,22 +487,17 @@
       if (cmd.includes("skip ad") || cmd.includes("skip ads")) {
         lastCommandTime = now;
         const skipBtn = document.querySelector(".ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button");
-        if (skipBtn) {
-          skipBtn.click();
-          setToast("⏭️ Ad Skipped");
-        }
+        if (skipBtn) { skipBtn.click(); setToast("⏭️ Ad Skipped"); }
         return;
       }
       if (cmd.includes("next video")) {
         lastCommandTime = now;
         const nextBtn = document.querySelector(".ytp-next-button");
-        if (nextBtn) nextBtn.click();
-        setToast("⏭️ Next Video");
+        if (nextBtn) { nextBtn.click(); setToast("⏭️ Next Video"); }
         return;
       }
     }
 
-    // Play specific video on YouTube ("Play first video" / "Play second video")
     if (location.hostname.includes("youtube.com") && (cmd.includes("first video") || cmd.includes("second video") || cmd.includes("third video"))) {
       lastCommandTime = now;
       const videos = Array.from(document.querySelectorAll("a#video-title, a#video-title-link")).filter(el => el.offsetParent !== null);
@@ -382,23 +511,22 @@
       }
     }
 
-    // 4. Page Reader (Text-to-Speech)
+    // Text-to-Speech Page Reader
     if (cmd.includes("read page") || cmd.includes("read this page") || cmd.includes("read article")) {
       lastCommandTime = now;
       readPageAloud();
       return;
     }
-    if (cmd.includes("stop reading") || cmd.includes("be quiet") || cmd.includes("shut up")) {
+    if (cmd.includes("stop reading") || cmd.includes("be quiet")) {
       lastCommandTime = now;
       window.speechSynthesis.cancel();
       setToast("🤫 Stopped Reading");
       return;
     }
 
-    // Require final speech result for multi-word queries (Search, Open, Type, Click)
     if (!isFinal) return;
 
-    // 5. Open Any Website ("Open YouTube", "Open Facebook", "Open GitHub", etc.)
+    // Open Any Website
     if (cmd.startsWith("open ") || cmd.startsWith("go to ")) {
       lastCommandTime = now;
       const site = cmd.replace(/^(open|go to)\s+/, "").trim();
@@ -408,8 +536,7 @@
         github: "https://github.com",
         facebook: "https://www.facebook.com",
         wikipedia: "https://www.wikipedia.org",
-        gmail: "https://mail.google.com",
-        chatgpt: "https://chatgpt.com"
+        gmail: "https://mail.google.com"
       };
       const targetUrl = siteMap[site] || (site.includes(".") ? `https://${site}` : `https://www.google.com/search?q=${encodeURIComponent(site)}`);
       setToast(`🌐 Opening ${site}...`);
@@ -417,7 +544,7 @@
       return;
     }
 
-    // 6. Smart Search (Searches directly inside YouTube if on YouTube, otherwise Google!)
+    // Smart Search
     if (cmd.startsWith("search ") || cmd.startsWith("find ")) {
       lastCommandTime = now;
       const query = cmd.replace(/^(search for|search|find)\s+/, "").trim();
@@ -435,7 +562,6 @@
           return;
         }
       }
-
       setToast(`🔍 Searching: "${query}"`);
       chrome.runtime.sendMessage({
         type: "OPEN_NEW_TAB",
@@ -444,7 +570,7 @@
       return;
     }
 
-    // 7. Hands-Free Typing ("Type hello world" / "Write ...") & Press Enter
+    // Hands-Free Typing
     if (cmd.startsWith("type ") || cmd.startsWith("write ")) {
       lastCommandTime = now;
       const textToType = cmd.replace(/^(type|write)\s+/, "");
@@ -468,16 +594,13 @@
     if (cmd.includes("press enter") || cmd === "submit" || cmd === "enter") {
       lastCommandTime = now;
       const active = document.activeElement;
-      if (active && active.form) {
-        active.form.submit();
-      } else if (active) {
-        active.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
-      }
+      if (active && active.form) active.form.submit();
+      else if (active) active.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
       setToast("↵ Pressed Enter");
       return;
     }
 
-    // 8. Click by Number ("Click 2") or by Visible Text ("Click Sign in")
+    // Click by Number or Text
     const numMatch = cmd.match(/(?:click|select|open|press)\s*(?:number\s*)?(\d+|one|two|three|four|five|six|seven|eight|nine|ten)/);
     if (numMatch) {
       lastCommandTime = now;
@@ -516,7 +639,6 @@
     }
   }
 
-  // ==================== SMART TARGET OVERLAY ENGINE ====================
   function clearBadges() {
     badgeElements.forEach((b) => b.remove());
     badgeElements = [];
@@ -533,7 +655,6 @@
     for (const el of elements) {
       if (el.closest("#voxclick-hud")) continue;
       const rect = el.getBoundingClientRect();
-      // Only number elements currently visible in the viewport
       if (
         rect.width > 12 &&
         rect.height > 12 &&
@@ -558,7 +679,6 @@
     numbersVisible = true;
   }
 
-  // ==================== TEXT-TO-SPEECH READER ====================
   function readPageAloud() {
     window.speechSynthesis.cancel();
     const article = document.querySelector("article, main, #mw-content-text, .content") || document.body;
