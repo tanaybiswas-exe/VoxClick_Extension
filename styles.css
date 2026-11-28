@@ -1,9 +1,9 @@
-/* VoxClick AI v3.0 — Studio-Grade Glassmorphic HUD */
+/* VoxClick AI v4.0 — Tri-Modal (Eye + Voice + Air-Hand) Studio HUD */
 #voxclick-hud {
   position: fixed;
   bottom: 22px;
   right: 22px;
-  width: 310px;
+  width: 315px;
   background: rgba(10, 15, 28, 0.92);
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
@@ -14,7 +14,6 @@
   font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
   z-index: 2147483647;
   box-shadow: 0 20px 45px rgba(0, 0, 0, 0.65), 0 0 25px rgba(56, 189, 248, 0.15);
-  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
   user-select: none;
 }
 
@@ -32,8 +31,7 @@
   align-items: center;
   gap: 8px;
   font-weight: 700;
-  font-size: 14px;
-  letter-spacing: 0.3px;
+  font-size: 13.5px;
   color: #38bdf8;
 }
 
@@ -76,8 +74,8 @@
 }
 
 #voxclick-cam-preview {
-  width: 78px;
-  height: 56px;
+  width: 82px;
+  height: 60px;
   border-radius: 10px;
   object-fit: cover;
   transform: scaleX(-1);
@@ -89,27 +87,33 @@
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
 }
 
 .vox-stat-label {
-  font-size: 11px;
+  font-size: 10.5px;
   color: #94a3b8;
   text-transform: uppercase;
   letter-spacing: 0.5px;
 }
 
 #vox-blink-status {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   color: #a3e635;
+}
+
+#vox-hand-status {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #38bdf8;
 }
 
 .vox-voice-box {
   background: rgba(15, 23, 42, 0.85);
   border: 1px solid rgba(148, 163, 184, 0.2);
   border-radius: 12px;
-  padding: 9px 12px;
+  padding: 8px 11px;
   margin-bottom: 8px;
 }
 
@@ -118,15 +122,15 @@
   justify-content: space-between;
   font-size: 11px;
   color: #38bdf8;
-  margin-bottom: 4px;
+  margin-bottom: 3px;
   font-weight: 600;
 }
 
 #vox-transcript {
-  font-size: 13px;
+  font-size: 12.5px;
   color: #f1f5f9;
   line-height: 1.35;
-  min-height: 18px;
+  min-height: 17px;
   word-break: break-word;
 }
 
@@ -138,6 +142,42 @@
   padding: 5px 9px;
   text-align: center;
   font-weight: 600;
+}
+
+/* Virtual Air-Hand Cursor */
+#voxclick-air-cursor {
+  position: fixed;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 2.5px solid #38bdf8;
+  background: rgba(56, 189, 248, 0.22);
+  box-shadow: 0 0 18px rgba(56, 189, 248, 0.85), inset 0 0 8px rgba(163, 230, 53, 0.6);
+  pointer-events: none;
+  z-index: 2147483646;
+  transform: translate(-50%, -50%);
+  transition: width 0.15s, height 0.15s, background 0.15s, border-color 0.15s;
+  display: none;
+}
+
+#voxclick-air-cursor::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 6px;
+  height: 6px;
+  background: #a3e635;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+}
+
+#voxclick-air-cursor.clicking {
+  width: 18px;
+  height: 18px;
+  border-color: #a3e635;
+  background: rgba(163, 230, 53, 0.65);
+  box-shadow: 0 0 25px #a3e635;
 }
 
 /* High-Contrast Numbered Smart Badges */
