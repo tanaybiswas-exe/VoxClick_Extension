@@ -1,27 +1,24 @@
 const btn = document.getElementById("toggleBtn");
 
-function updateUI(isActive) {
-  if (isActive) {
-    btn.textContent = "Stop Hands-Free Mode";
-    btn.classList.add("active");
+function updateUI(enabled) {
+  if (enabled) {
+    btn.textContent = "Stop Global Hands-Free Mode";
+    btn.className = "stop";
   } else {
-    btn.textContent = "Start Hands-Free Mode";
-    btn.classList.remove("active");
+    btn.textContent = "Start Global Hands-Free Mode";
+    btn.className = "start";
   }
 }
 
-chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-  if (!tabs[0]) return;
-  chrome.tabs.sendMessage(tabs[0].id, { action: "GET_STATUS" }, (res) => {
-    if (res) updateUI(res.status);
-  });
+chrome.storage.local.get(["voxEnabled"], (res) => {
+  updateUI(Boolean(res.voxEnabled));
 });
 
 btn.addEventListener("click", () => {
-  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-    if (!tabs[0]) return;
-    chrome.tabs.sendMessage(tabs[0].id, { action: "TOGGLE_VOXCLICK" }, (res) => {
-      if (res) updateUI(res.status);
+  chrome.storage.local.get(["voxEnabled"], (res) => {
+    const nextState = !res.voxEnabled;
+    chrome.runtime.sendMessage({ type: "SET_GLOBAL_STATE", enabled: nextState }, () => {
+      updateUI(nextState);
     });
   });
 });
