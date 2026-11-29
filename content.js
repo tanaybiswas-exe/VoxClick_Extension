@@ -3,7 +3,7 @@
   window.__voxClickInitialized = true;
 
   let isRunning = false;
-  let isSleeping = false; // Sleep mode stops accidental clicks while watching videos/music!
+  let isSleeping = false;
   let mediaStream = null;
   let recognition = null;
   let visionAnimFrame = null;
@@ -15,7 +15,7 @@
   // Individual Mode Toggles
   let eyeControlEnabled = true;
   let handControlEnabled = true;
-  let autoDwellClickEnabled = false; // OFF by default so watching songs/videos never triggers accidental clicks!
+  let autoDwellClickEnabled = false;
 
   // Eye-Blink State
   let baselineLuma = null;
@@ -24,7 +24,7 @@
   let lastBlinkTime = 0;
   let blinkCount = 0;
 
-  // Ultra-Smooth Air-Hand State
+  // Precision Magnetic Air-Hand State
   let cursorX = window.innerWidth / 2;
   let cursorY = window.innerHeight / 2;
   let smoothTargetX = cursorX;
@@ -36,6 +36,8 @@
   let hoverStart = 0;
   let lastHandClickTime = 0;
   let handLostFrames = 0;
+  let lastRawY = null;
+  let quickTapDownTime = 0;
 
   chrome.storage.local.get(["voxEnabled"], (res) => {
     if (res.voxEnabled) startVoxClick();
@@ -93,17 +95,37 @@
     header.appendChild(btnGroup);
 
     const visionRow = el("div", "vox-vision-row");
+    const videoWrap = el("div", null, "vox-cam-wrap");
+    videoWrap.style.position = "relative";
+    videoWrap.style.width = "82px";
+    videoWrap.style.height = "60px";
+
     const video = el("video", null, "voxclick-cam-preview");
     video.autoplay = true;
     video.muted = true;
     video.playsInline = true;
 
-    const eyeStats = el("div", "vox-eye-stats");
-    eyeStats.appendChild(el("span", "vox-stat-label", null, "Safe-Lock Gesture Control"));
-    eyeStats.appendChild(el("span", null, "vox-blink-status", "👁️ Eye: Ready"));
-    eyeStats.appendChild(el("span", null, "vox-hand-status", "✋ Hand: Fist to Click (Safe)"));
+    // Live green tracking dot inside camera preview so you see exact hand lock
+    const trackDot = el("div", null, "vox-cam-track-dot");
+    trackDot.style.position = "absolute";
+    trackDot.style.width = "8px";
+    trackDot.style.height = "8px";
+    trackDot.style.borderRadius = "50%";
+    trackDot.style.background = "#a3e635";
+    trackDot.style.boxShadow = "0 0 8px #a3e635";
+    trackDot.style.transform = "translate(-50%, -50%)";
+    trackDot.style.display = "none";
+    trackDot.style.pointerEvents = "none";
 
-    visionRow.appendChild(video);
+    videoWrap.appendChild(video);
+    videoWrap.appendChild(trackDot);
+
+    const eyeStats = el("div", "vox-eye-stats");
+    eyeStats.appendChild(el("span", "vox-stat-label", null, "Magnetic Eye & Hand"));
+    eyeStats.appendChild(el("span", null, "vox-blink-status", "👁️ Eye: Ready"));
+    eyeStats.appendChild(el("span", null, "vox-hand-status", "✋ Hand: Raise Hand to Move"));
+
+    visionRow.appendChild(videoWrap);
     visionRow.appendChild(eyeStats);
 
     const voiceBox = el("div", "vox-voice-box");
@@ -111,9 +133,9 @@
     voiceHeader.appendChild(el("span", null, null, "🎙️ Voice Agent"));
     voiceHeader.appendChild(el("span", null, "vox-listen-badge", "Listening"));
     voiceBox.appendChild(voiceHeader);
-    voiceBox.appendChild(el("div", null, "vox-transcript", 'Say "Go to sleep", "Only hand", or "Click"...'));
+    voiceBox.appendChild(el("div", null, "vox-transcript", 'Point hand & say "Click" or flick hand down...'));
 
-    const toast = el("div", null, "vox-action-toast", "🛡️ Anti-Accidental Click Protection ON");
+    const toast = el("div", null, "vox-action-toast", "🧲 Magnetic Button Lock Ready");
 
     hud.appendChild(header);
     hud.appendChild(visionRow);
@@ -184,12 +206,28 @@
     document.getElementById("voxclick-air-cursor")?.remove();
   }
 
-  // ==================== 60FPS SMOOTH VISION ENGINE ====================
+  // Find nearest clickable target within 34px for Magnetic Snap-Lock
+  function getMagneticTarget(x, y) {
+    const elUnder = document.elementFromPoint(x, y);
+    const direct = elUnder?.closest("a, button, input, textarea, select, [role='button'], ytd-rich-item-renderer a#video-title");
+    if (direct && !direct.closest("#voxclick-hud")) return direct;
+
+    // Check 4 nearby offset points (24px radius) so small buttons snap cleanly
+    const offsets = [[24, 0], [-24, 0], [0, 24], [0, -24]];
+    for (const [dx, dy] of offsets) {
+      const near = document.elementFromPoint(x + dx, y + dy)?.closest("a, button, input, [role='button']");
+      if (near && !near.closest("#voxclick-hud")) return near;
+    }
+    return null;
+  }
+
+  // ==================== 60FPS MAGNETIC VISION ENGINE ====================
   async function startVisionEngine() {
     const video = document.getElementById("voxclick-cam-preview");
     const eyeStatusEl = document.getElementById("vox-blink-status");
     const handStatusEl = document.getElementById("vox-hand-status");
     const airCursor = document.getElementById("voxclick-air-cursor");
+    const trackDot = document.getElementById("vox-cam-track-dot");
 
     try {
       mediaStream = await navigator.mediaDevices.getUserMedia({
@@ -216,13 +254,14 @@
 
         if (isSleeping) {
           if (airCursor) airCursor.style.display = "none";
+          if (trackDot) trackDot.style.display = "none";
           return;
         }
 
-        if (timestamp - lastVisionTick < 32) {
+        if (timestamp - lastVisionTick < 30) {
           if (airCursor && airCursor.style.display === "block") {
-            cursorX += (smoothTargetX - cursorX) * 0.28;
-            cursorY += (smoothTargetY - cursorY) * 0.28;
+            cursorX += (smoothTargetX - cursorX) * 0.32;
+            cursorY += (smoothTargetY - cursorY) * 0.32;
             airCursor.style.left = `${cursorX}px`;
             airCursor.style.top = `${cursorY}px`;
           }
@@ -240,7 +279,7 @@
           let eyeLumaSum = 0;
           let eyePixels = 0;
           for (let y = 18; y < 38; y++) {
-            for (let x = 28; x < 68; x++) {
+            for (let x = 30; x < 66; x++) {
               const idx = (y * W + x) * 4;
               eyeLumaSum += 0.299 * imgData[idx] + 0.587 * imgData[idx + 1] + 0.114 * imgData[idx + 2];
               eyePixels++;
@@ -284,12 +323,14 @@
           eyeStatusEl.textContent = "👁️ Eye: Paused (Hand-Only)";
         }
 
-        // --- PART B: ANTI-JITTER AIR-HAND TRACKING ---
+        // --- PART B: MAGNETIC AIR-HAND TRACKING ---
         if (!handControlEnabled) {
           if (airCursor) airCursor.style.display = "none";
+          if (trackDot) trackDot.style.display = "none";
           return;
         }
 
+        // Track hand in Left & Right Side Zones cleanly (keeping center for face)
         let weightedX = 0;
         let weightedY = 0;
         let totalWeight = 0;
@@ -304,17 +345,20 @@
             const b = imgData[idx + 2];
             const luma = 0.299 * r + 0.587 * g + 0.114 * b;
             const motion = Math.abs(luma - prevFrameLuma[pIdx]);
-            prevFrameLuma[pIdx] = luma * 0.7 + prevFrameLuma[pIdx] * 0.3;
+            prevFrameLuma[pIdx] = luma * 0.72 + prevFrameLuma[pIdx] * 0.28;
 
-            if (x > 30 && x < 66 && y > 12 && y < 52) continue;
+            // Keep center head/face zone excluded
+            if (x > 32 && x < 64 && y > 10 && y < 54) continue;
 
             const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
             const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
-            const isSkin = cr >= 133 && cr <= 175 && cb >= 77 && cb <= 127 && r > 70;
+            const isSkin = cr >= 132 && cr <= 178 && cb >= 75 && cb <= 128 && r > 65;
 
             if (isSkin) {
               skinCount++;
-              const weight = motion > 4 ? 3.5 : 1.0;
+              // Prioritize highest finger/hand tip (upper pixels) + active motion
+              const tipBoost = (H - y) / H;
+              const weight = (motion > 3.5 ? 4.0 : 1.0) * (0.7 + tipBoost);
               weightedX += (W - x) * weight;
               weightedY += y * weight;
               totalWeight += weight;
@@ -322,25 +366,45 @@
           }
         }
 
-        if (skinCount > 45 && totalWeight > 0) {
+        if (skinCount > 36 && totalWeight > 0) {
           handLostFrames = 0;
           const normX = (weightedX / totalWeight) / W;
           const normY = (weightedY / totalWeight) / H;
 
-          const rawX = Math.max(8, Math.min(window.innerWidth - 8, ((normX - 0.15) / 0.70) * window.innerWidth));
-          const rawY = Math.max(8, Math.min(window.innerHeight - 8, ((normY - 0.15) / 0.70) * window.innerHeight));
+          // Update live green dot inside camera preview
+          if (trackDot) {
+            trackDot.style.display = "block";
+            trackDot.style.left = `${normX * 100}%`;
+            trackDot.style.top = `${normY * 100}%`;
+          }
 
+          // Full screen mapping with comfortable reach
+          let rawX = Math.max(10, Math.min(window.innerWidth - 10, ((normX - 0.10) / 0.80) * window.innerWidth));
+          let rawY = Math.max(10, Math.min(window.innerHeight - 10, ((normY - 0.12) / 0.76) * window.innerHeight));
+
+          // Magnetic Snap-to-Button: gently pulls cursor onto the center of nearby buttons/links!
+          const snapTarget = getMagneticTarget(rawX, rawY);
+          if (snapTarget) {
+            const rect = snapTarget.getBoundingClientRect();
+            const centerX = rect.left + rect.width / 2;
+            const centerY = rect.top + rect.height / 2;
+            rawX = rawX * 0.35 + centerX * 0.65;
+            rawY = rawY * 0.35 + centerY * 0.65;
+            if (airCursor) airCursor.style.borderColor = "#a3e635";
+          } else {
+            if (airCursor) airCursor.style.borderColor = "#38bdf8";
+          }
+
+          // Anti-jitter deadzone
           const dist = Math.hypot(rawX - smoothTargetX, rawY - smoothTargetY);
-          const isLockingClick = fistHoldStart > 0;
-
-          if (!isLockingClick && dist > 6) {
-            const alpha = dist > 60 ? 0.45 : 0.22;
+          if (dist > 5) {
+            const alpha = dist > 70 ? 0.48 : 0.25;
             smoothTargetX += (rawX - smoothTargetX) * alpha;
             smoothTargetY += (rawY - smoothTargetY) * alpha;
           }
 
-          cursorX += (smoothTargetX - cursorX) * 0.35;
-          cursorY += (smoothTargetY - cursorY) * 0.35;
+          cursorX += (smoothTargetX - cursorX) * 0.38;
+          cursorY += (smoothTargetY - cursorY) * 0.38;
 
           if (airCursor) {
             airCursor.style.display = "block";
@@ -350,30 +414,43 @@
 
           // Smooth Edge Auto-Scroll
           if (cursorY < 45) {
-            window.scrollBy({ top: -14, behavior: "auto" });
+            window.scrollBy({ top: -15, behavior: "auto" });
             if (handStatusEl) handStatusEl.textContent = "✋ Hand: Scrolling Up";
           } else if (cursorY > window.innerHeight - 45) {
-            window.scrollBy({ top: 14, behavior: "auto" });
+            window.scrollBy({ top: 15, behavior: "auto" });
             if (handStatusEl) handStatusEl.textContent = "✋ Hand: Scrolling Down";
           } else {
             if (handStatusEl) {
-              handStatusEl.textContent = autoDwellClickEnabled
-                ? "✋ Hand: Fist or Hold to Click"
-                : "✋ Hand: Make Fist to Click";
+              handStatusEl.textContent = snapTarget
+                ? "🧲 Locked on Button! Fist/Flick to Click"
+                : "✋ Hand: Move to Any Button";
             }
           }
 
-          // Intentional Closed-Fist Click (Requires deliberate 350ms fist hold — zero accidental triggers!)
+          // CLICK METHOD 1: Quick Air-Tap (Rapid downward flick > 45px in < 220ms)
+          if (lastRawY !== null) {
+            const deltaY = rawY - lastRawY;
+            if (deltaY > 48) {
+              quickTapDownTime = now;
+            } else if (deltaY < -35 && now - quickTapDownTime < 280 && now - lastHandClickTime > 1000) {
+              triggerAirClick(cursorX, cursorY, "👇 Air-Tap Click");
+              lastHandClickTime = now;
+              quickTapDownTime = 0;
+            }
+          }
+          lastRawY = rawY;
+
+          // CLICK METHOD 2: Closed-Fist Hold (300ms)
           if (baselineHandArea === null) {
             baselineHandArea = skinCount;
           } else if (skinCount > baselineHandArea) {
             baselineHandArea = baselineHandArea * 0.88 + skinCount * 0.12;
           }
 
-          const isFistClosed = skinCount < baselineHandArea * 0.50;
+          const isFistClosed = skinCount < baselineHandArea * 0.54;
           if (isFistClosed) {
             if (!fistHoldStart) fistHoldStart = now;
-            if (now - fistHoldStart > 350 && now - lastHandClickTime > 1200) {
+            if (now - fistHoldStart > 300 && now - lastHandClickTime > 1000) {
               triggerAirClick(cursorX, cursorY, "✊ Fist Click");
               lastHandClickTime = now;
               fistHoldStart = 0;
@@ -383,32 +460,30 @@
             baselineHandArea = baselineHandArea * 0.95 + skinCount * 0.05;
           }
 
-          // Optional Dwell Click (Only runs if user explicitly says "Auto click on")
-          if (autoDwellClickEnabled) {
-            const elUnder = document.elementFromPoint(cursorX, cursorY);
-            const clickable = elUnder?.closest("a, button, input, textarea, [role='button']");
-            if (clickable && !clickable.closest("#voxclick-hud")) {
-              if (hoverTarget === clickable) {
-                if (now - hoverStart > 1400 && now - lastHandClickTime > 1400) {
-                  triggerAirClick(cursorX, cursorY, "✋ Dwell Click");
-                  lastHandClickTime = now;
-                  hoverStart = now + 1000;
-                }
-              } else {
-                hoverTarget = clickable;
-                hoverStart = now;
+          // CLICK METHOD 3: Optional Hover-Dwell (if user says "Auto click on")
+          if (autoDwellClickEnabled && snapTarget) {
+            if (hoverTarget === snapTarget) {
+              if (now - hoverStart > 1300 && now - lastHandClickTime > 1300) {
+                triggerAirClick(cursorX, cursorY, "✋ Dwell Click");
+                lastHandClickTime = now;
+                hoverStart = now + 1000;
               }
             } else {
-              hoverTarget = null;
+              hoverTarget = snapTarget;
+              hoverStart = now;
             }
+          } else {
+            hoverTarget = null;
           }
         } else {
           handLostFrames++;
-          if (handLostFrames > 10) {
+          if (handLostFrames > 12) {
             if (airCursor) airCursor.style.display = "none";
-            if (handStatusEl) handStatusEl.textContent = "✋ Hand: Raise Hand to Control";
+            if (trackDot) trackDot.style.display = "none";
+            if (handStatusEl) handStatusEl.textContent = "✋ Hand: Raise Hand to Side";
             baselineHandArea = null;
             hoverTarget = null;
+            lastRawY = null;
           }
         }
       }
@@ -425,12 +500,13 @@
       airCursor.classList.add("clicking");
       setTimeout(() => airCursor.classList.remove("clicking"), 250);
     }
-    const elUnder = document.elementFromPoint(x, y);
-    if (elUnder) {
-      // Allow clicking HUD buttons ("Sleep" / "Stop") with Air-Hand too!
-      const clickable = elUnder.closest("a, button, input, textarea, [role='button']") || elUnder;
-      clickable.focus?.();
-      clickable.click();
+    const target = getMagneticTarget(x, y) || document.elementFromPoint(x, y);
+    if (target) {
+      target.focus?.();
+      target.click();
+      // Dispatch real mouse click event for React/YouTube/SPA buttons
+      target.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+      target.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
       setToast(`${label} Triggered!`);
     }
   }
@@ -473,7 +549,7 @@
     const now = Date.now();
     if (now - lastCommandTime < 850) return;
 
-    // 0. Master Voice Sleep / Wake / Shutdown Controls (Always active even while sleeping!)
+    // Master Voice Sleep / Wake / Shutdown
     if (cmd.includes("wake up") || cmd.includes("start vox") || cmd.includes("resume vox")) {
       lastCommandTime = now;
       toggleSleepMode(false);
@@ -491,10 +567,9 @@
       return;
     }
 
-    // Ignore all other commands while sleeping so songs/videos play uninterrupted!
     if (isSleeping) return;
 
-    // Hand-Only / All-Mode / Dwell-Click Voice Switches
+    // Mode Switches
     if (cmd.includes("only hand") || cmd.includes("hand mode") || cmd.includes("hand only")) {
       lastCommandTime = now;
       eyeControlEnabled = false;
@@ -518,18 +593,18 @@
     if (cmd.includes("auto click off") || cmd.includes("dwell off")) {
       lastCommandTime = now;
       autoDwellClickEnabled = false;
-      setToast("🛡️ Hover Auto-Click OFF (Fist Only)");
+      setToast("🛡️ Hover Auto-Click OFF");
       return;
     }
 
-    // Click wherever the Air-Cursor is currently pointing by voice!
-    if (cmd === "click" || cmd === "click here" || cmd === "tap") {
+    // CLICK METHOD 4: Point with hand & say "Click"
+    if (cmd === "click" || cmd === "click here" || cmd === "tap" || cmd === "select") {
       lastCommandTime = now;
       triggerAirClick(cursorX, cursorY, "🎙️ Voice Cursor Click");
       return;
     }
 
-    // 1. Tab & Browser Management
+    // Tab & Browser Management
     if (cmd.includes("new tab") || cmd.includes("open tab")) {
       lastCommandTime = now;
       setToast("➕ Opening Active New Tab...");
@@ -555,7 +630,7 @@
       return;
     }
 
-    // 2. Zoom Controls
+    // Zoom Controls
     if (cmd.includes("zoom in")) {
       lastCommandTime = now;
       chrome.runtime.sendMessage({ type: "SET_ZOOM", action: "in" });
@@ -575,7 +650,7 @@
       return;
     }
 
-    // 3. Toggle Air-Hand
+    // Toggle Air-Hand
     if (cmd.includes("hand off") || cmd.includes("disable hand")) {
       lastCommandTime = now;
       handControlEnabled = false;
@@ -589,7 +664,7 @@
       return;
     }
 
-    // 4. Scrolling & History
+    // Scrolling & History
     if (cmd.includes("scroll down") || cmd.includes("go down") || cmd.includes("নিচে")) {
       lastCommandTime = now;
       window.scrollBy({ top: 550, behavior: "smooth" });
@@ -633,7 +708,7 @@
       return;
     }
 
-    // 5. Smart Target Overlay
+    // Smart Target Overlay
     if (cmd.includes("show number") || cmd.includes("show badge") || cmd.includes("show link")) {
       lastCommandTime = now;
       renderSmartBadges();
@@ -647,7 +722,7 @@
       return;
     }
 
-    // 6. Media / Video Controls
+    // Media / Video Controls
     const videoEl = document.querySelector("video");
     if (videoEl) {
       if (cmd === "pause" || cmd.includes("pause video") || cmd.includes("stop video")) {
@@ -696,7 +771,7 @@
       }
     }
 
-    // 7. Page Reader
+    // Page Reader
     if (cmd.includes("read page") || cmd.includes("read this page") || cmd.includes("read article")) {
       lastCommandTime = now;
       readPageAloud();
@@ -711,7 +786,7 @@
 
     if (!isFinal) return;
 
-    // 8. Open ANY Website
+    // Open ANY Website
     if (cmd.startsWith("open ") || cmd.startsWith("go to ") || cmd.startsWith("launch ")) {
       lastCommandTime = now;
       const site = cmd.replace(/^(open|go to|launch)\s+/, "").trim();
@@ -754,7 +829,7 @@
       return;
     }
 
-    // 9. Universal Search
+    // Universal Search
     if (cmd.startsWith("search ") || cmd.startsWith("find ")) {
       lastCommandTime = now;
       const query = cmd.replace(/^(search for|search|find)\s+/, "").trim();
@@ -782,7 +857,7 @@
       return;
     }
 
-    // 10. Hands-Free Typing
+    // Hands-Free Typing
     if (cmd.startsWith("type ") || cmd.startsWith("write ")) {
       lastCommandTime = now;
       const textToType = cmd.replace(/^(type|write)\s+/, "");
@@ -813,7 +888,7 @@
       return;
     }
 
-    // 11. Click by Number or Spoken Text
+    // Click by Number or Spoken Text
     const numMatch = cmd.match(/(?:click|select|open|press)\s*(?:number\s*)?(\d+|one|two|three|four|five|six|seven|eight|nine|ten)/);
     if (numMatch) {
       lastCommandTime = now;
