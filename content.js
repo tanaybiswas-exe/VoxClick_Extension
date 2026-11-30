@@ -12,10 +12,9 @@
   let numbersVisible = false;
   let lastCommandTime = 0;
 
-  // Individual Mode Toggles
-  let eyeControlEnabled = true;
-  let handControlEnabled = true;
-  let autoDwellClickEnabled = false;
+  // Mode & Language State ("voice_eye" | "hand_only" | "all")
+  let activeMode = "voice_eye";
+  let currentLang = "en-US"; // "en-US" | "bn-BD"
 
   // Eye-Blink State
   let baselineLuma = null;
@@ -24,22 +23,21 @@
   let lastBlinkTime = 0;
   let blinkCount = 0;
 
-  // Precision Magnetic Air-Hand State
+  // 1-Euro Smoothed Air-Hand State with Background Subtraction
   let cursorX = window.innerWidth / 2;
   let cursorY = window.innerHeight / 2;
-  let smoothTargetX = cursorX;
-  let smoothTargetY = cursorY;
-  let prevFrameLuma = null;
-  let baselineHandArea = null;
+  let smoothX = cursorX;
+  let smoothY = cursorY;
+  let bgModel = null; // Learned static room background
+  let bgCalibFrames = 0;
+  let baselineHandPixels = null;
   let fistHoldStart = 0;
-  let hoverTarget = null;
-  let hoverStart = 0;
   let lastHandClickTime = 0;
   let handLostFrames = 0;
-  let lastRawY = null;
-  let quickTapDownTime = 0;
 
-  chrome.storage.local.get(["voxEnabled"], (res) => {
+  chrome.storage.local.get(["voxEnabled", "voxLang", "voxMode"], (res) => {
+    if (res.voxLang) currentLang = res.voxLang;
+    if (res.voxMode) activeMode = res.voxMode;
     if (res.voxEnabled) startVoxClick();
   });
 
@@ -74,12 +72,16 @@
 
     const hud = el("div", null, "voxclick-hud");
 
+    // Header
     const header = el("div", "vox-header");
     const brand = el("div", "vox-brand");
     brand.appendChild(el("span", "vox-live-dot"));
     brand.appendChild(el("span", null, "vox-brand-text", "VoxClick AI • Active"));
 
     const btnGroup = el("div", "vox-header-btns");
+    const langBtn = el("button", "vox-mini-btn", "vox-hud-lang", currentLang === "bn-BD" ? "বাংলা" : "EN");
+    langBtn.addEventListener("click", () => switchLanguage(currentLang === "en-US" ? "bn-BD" : "en-US"));
+
     const sleepBtn = el("button", "vox-mini-btn", "vox-hud-sleep", "Sleep");
     sleepBtn.addEventListener("click", () => toggleSleepMode(!isSleeping));
 
@@ -89,30 +91,44 @@
       stopVoxClick();
     });
 
+    btnGroup.appendChild(langBtn);
     btnGroup.appendChild(sleepBtn);
     btnGroup.appendChild(stopBtn);
     header.appendChild(brand);
     header.appendChild(btnGroup);
 
+    // Mode Selector Bar (Prevents conflict between Hand & Voice/Eye!)
+    const modeBar = el("div", "vox-mode-bar");
+    const modes = [
+      { id: "voice_eye", label: "👁️🎙️ Voice+Eye" },
+      { id: "hand_only", label: "✋ Hand Only" },
+      { id: "all", label: "⚡ All Active" }
+    ];
+    modes.forEach((m) => {
+      const pill = el("button", `vox-mode-pill ${activeMode === m.id ? "active" : ""}`, `vox-mode-${m.id}`, m.label);
+      pill.addEventListener("click", () => setOperatingMode(m.id));
+      modeBar.appendChild(pill);
+    });
+
+    // Vision Row
     const visionRow = el("div", "vox-vision-row");
     const videoWrap = el("div", null, "vox-cam-wrap");
     videoWrap.style.position = "relative";
-    videoWrap.style.width = "82px";
-    videoWrap.style.height = "60px";
+    videoWrap.style.width = "84px";
+    videoWrap.style.height = "62px";
 
     const video = el("video", null, "voxclick-cam-preview");
     video.autoplay = true;
     video.muted = true;
     video.playsInline = true;
 
-    // Live green tracking dot inside camera preview so you see exact hand lock
     const trackDot = el("div", null, "vox-cam-track-dot");
     trackDot.style.position = "absolute";
-    trackDot.style.width = "8px";
-    trackDot.style.height = "8px";
+    trackDot.style.width = "9px";
+    trackDot.style.height = "9px";
     trackDot.style.borderRadius = "50%";
     trackDot.style.background = "#a3e635";
-    trackDot.style.boxShadow = "0 0 8px #a3e635";
+    trackDot.style.boxShadow = "0 0 10px #a3e635";
     trackDot.style.transform = "translate(-50%, -50%)";
     trackDot.style.display = "none";
     trackDot.style.pointerEvents = "none";
@@ -121,28 +137,88 @@
     videoWrap.appendChild(trackDot);
 
     const eyeStats = el("div", "vox-eye-stats");
-    eyeStats.appendChild(el("span", "vox-stat-label", null, "Magnetic Eye & Hand"));
+    eyeStats.appendChild(el("span", "vox-stat-label", null, "Vision & Gesture Status"));
     eyeStats.appendChild(el("span", null, "vox-blink-status", "👁️ Eye: Ready"));
-    eyeStats.appendChild(el("span", null, "vox-hand-status", "✋ Hand: Raise Hand to Move"));
+    eyeStats.appendChild(el("span", null, "vox-hand-status", "✋ Hand: Standby"));
 
     visionRow.appendChild(videoWrap);
     visionRow.appendChild(eyeStats);
 
+    // Voice Box
     const voiceBox = el("div", "vox-voice-box");
     const voiceHeader = el("div", "vox-voice-header");
-    voiceHeader.appendChild(el("span", null, null, "🎙️ Voice Agent"));
-    voiceHeader.appendChild(el("span", null, "vox-listen-badge", "Listening"));
+    voiceHeader.appendChild(el("span", null, null, "🎙️ Bilingual Voice Agent"));
+    voiceHeader.appendChild(el("span", null, "vox-listen-badge", currentLang === "bn-BD" ? "বাংলা শুনছে" : "Listening (EN)"));
     voiceBox.appendChild(voiceHeader);
-    voiceBox.appendChild(el("div", null, "vox-transcript", 'Point hand & say "Click" or flick hand down...'));
+    voiceBox.appendChild(el("div", null, "vox-transcript", 'Say "Show numbers", "Scroll down", or "বাংলা বলো"...'));
 
-    const toast = el("div", null, "vox-action-toast", "🧲 Magnetic Button Lock Ready");
+    const toast = el("div", null, "vox-action-toast", "🛡️ Conflict-Free Mode Ready");
 
     hud.appendChild(header);
+    hud.appendChild(modeBar);
     hud.appendChild(visionRow);
     hud.appendChild(voiceBox);
     hud.appendChild(toast);
 
     document.body.appendChild(hud);
+    updateModeUI();
+  }
+
+  function setOperatingMode(mode) {
+    activeMode = mode;
+    chrome.storage.local.set({ voxMode: mode });
+    // Reset background calibration when switching hand mode on
+    if (mode === "hand_only" || mode === "all") {
+      bgModel = null;
+      bgCalibFrames = 0;
+      baselineHandPixels = null;
+    }
+    updateModeUI();
+  }
+
+  function updateModeUI() {
+    ["voice_eye", "hand_only", "all"].forEach((id) => {
+      const btn = document.getElementById(`vox-mode-${id}`);
+      if (btn) btn.classList.toggle("active", activeMode === id);
+    });
+    const eyeEl = document.getElementById("vox-blink-status");
+    const handEl = document.getElementById("vox-hand-status");
+    const airCursor = document.getElementById("voxclick-air-cursor");
+
+    if (activeMode === "voice_eye") {
+      if (eyeEl) eyeEl.textContent = "👁️ Eye: Active (Blink Scroll)";
+      if (handEl) handEl.textContent = "✋ Hand: Off (Safe Mode)";
+      if (airCursor) airCursor.style.display = "none";
+      setToast("👁️🎙️ Voice + Eye Mode (No Hand Conflict)");
+    } else if (activeMode === "hand_only") {
+      if (eyeEl) eyeEl.textContent = "👁️ Eye: Paused";
+      if (handEl) handEl.textContent = "✋ Hand: Calibrating Background...";
+      setToast("✋ Hand-Only Mode (Voice Actions Paused)");
+    } else {
+      if (eyeEl) eyeEl.textContent = "👁️ Eye: Active";
+      if (handEl) handEl.textContent = "✋ Hand: Active (Fist = Click)";
+      setToast("⚡ All Modes Active");
+    }
+  }
+
+  function switchLanguage(lang) {
+    currentLang = lang;
+    chrome.storage.local.set({ voxLang: lang });
+    const langBtn = document.getElementById("vox-hud-lang");
+    const badge = document.getElementById("vox-listen-badge");
+    if (langBtn) langBtn.textContent = lang === "bn-BD" ? "বাংলা" : "EN";
+    if (badge) badge.textContent = lang === "bn-BD" ? "বাংলা শুনছে" : "Listening (EN)";
+    setToast(lang === "bn-BD" ? "🇧🇩 বাংলা ভয়েস চালু হয়েছে" : "🇺🇸 English Voice Active");
+
+    // Restart recognition with the new language
+    if (recognition) {
+      try {
+        recognition.onend = null;
+        recognition.stop();
+      } catch (e) {}
+      recognition = null;
+    }
+    if (isRunning) startVoiceEngine();
   }
 
   function toggleSleepMode(sleep) {
@@ -157,7 +233,7 @@
       if (sleepBtn) sleepBtn.textContent = "Wake";
       if (brandText) brandText.textContent = "VoxClick AI • Sleeping";
       if (airCursor) airCursor.style.display = "none";
-      setToast('😴 Sleeping — Say "Wake up" to resume');
+      setToast('😴 Sleeping — Say "Wake up" or "জেগে ওঠো"');
     } else {
       hud?.classList.remove("sleeping");
       if (sleepBtn) sleepBtn.textContent = "Sleep";
@@ -206,14 +282,12 @@
     document.getElementById("voxclick-air-cursor")?.remove();
   }
 
-  // Find nearest clickable target within 34px for Magnetic Snap-Lock
   function getMagneticTarget(x, y) {
     const elUnder = document.elementFromPoint(x, y);
     const direct = elUnder?.closest("a, button, input, textarea, select, [role='button'], ytd-rich-item-renderer a#video-title");
     if (direct && !direct.closest("#voxclick-hud")) return direct;
 
-    // Check 4 nearby offset points (24px radius) so small buttons snap cleanly
-    const offsets = [[24, 0], [-24, 0], [0, 24], [0, -24]];
+    const offsets = [[22, 0], [-22, 0], [0, 22], [0, -22]];
     for (const [dx, dy] of offsets) {
       const near = document.elementFromPoint(x + dx, y + dy)?.closest("a, button, input, [role='button']");
       if (near && !near.closest("#voxclick-hud")) return near;
@@ -221,7 +295,7 @@
     return null;
   }
 
-  // ==================== 60FPS MAGNETIC VISION ENGINE ====================
+  // ==================== 60FPS BACKGROUND-SUBTRACTED VISION ENGINE ====================
   async function startVisionEngine() {
     const video = document.getElementById("voxclick-cam-preview");
     const eyeStatusEl = document.getElementById("vox-blink-status");
@@ -244,8 +318,9 @@
       const ctx = canvas.getContext("2d", { willReadFrequently: true });
 
       baselineLuma = null;
-      prevFrameLuma = new Float32Array(W * H);
-      baselineHandArea = null;
+      bgModel = null;
+      bgCalibFrames = 0;
+      baselineHandPixels = null;
       let lastVisionTick = 0;
 
       function processFrame(timestamp) {
@@ -258,10 +333,11 @@
           return;
         }
 
-        if (timestamp - lastVisionTick < 30) {
+        // Smooth 60fps interpolation between CV ticks
+        if (timestamp - lastVisionTick < 28) {
           if (airCursor && airCursor.style.display === "block") {
-            cursorX += (smoothTargetX - cursorX) * 0.32;
-            cursorY += (smoothTargetY - cursorY) * 0.32;
+            cursorX += (smoothX - cursorX) * 0.25;
+            cursorY += (smoothY - cursorY) * 0.25;
             airCursor.style.left = `${cursorX}px`;
             airCursor.style.top = `${cursorY}px`;
           }
@@ -274,8 +350,8 @@
         const imgData = ctx.getImageData(0, 0, W, H).data;
         const now = Date.now();
 
-        // --- PART A: EYE-BLINK DETECTION ---
-        if (eyeControlEnabled) {
+        // --- PART A: EYE-BLINK ENGINE (Active in "voice_eye" & "all") ---
+        if (activeMode === "voice_eye" || activeMode === "all") {
           let eyeLumaSum = 0;
           let eyePixels = 0;
           for (let y = 18; y < 38; y++) {
@@ -319,92 +395,107 @@
               baselineLuma = baselineLuma * 0.92 + avgEyeLuma * 0.08;
             }
           }
-        } else if (eyeStatusEl) {
-          eyeStatusEl.textContent = "👁️ Eye: Paused (Hand-Only)";
         }
 
-        // --- PART B: MAGNETIC AIR-HAND TRACKING ---
-        if (!handControlEnabled) {
+        // --- PART B: BACKGROUND-SUBTRACTED HAND ENGINE (Active in "hand_only" & "all") ---
+        if (activeMode === "voice_eye") {
           if (airCursor) airCursor.style.display = "none";
           if (trackDot) trackDot.style.display = "none";
           return;
         }
 
-        // Track hand in Left & Right Side Zones cleanly (keeping center for face)
-        let weightedX = 0;
-        let weightedY = 0;
-        let totalWeight = 0;
-        let skinCount = 0;
+        // Initialize static room background model (first 15 frames)
+        if (!bgModel) {
+          bgModel = new Float32Array(W * H * 3);
+          for (let i = 0; i < W * H * 3; i += 3) {
+            const j = (i / 3) * 4;
+            bgModel[i] = imgData[j];
+            bgModel[i + 1] = imgData[j + 1];
+            bgModel[i + 2] = imgData[j + 2];
+          }
+          bgCalibFrames = 1;
+          return;
+        }
+
+        if (bgCalibFrames < 15) {
+          for (let i = 0; i < W * H; i++) {
+            const j = i * 4;
+            const k = i * 3;
+            bgModel[k] = bgModel[k] * 0.8 + imgData[j] * 0.2;
+            bgModel[k + 1] = bgModel[k + 1] * 0.8 + imgData[j + 1] * 0.2;
+            bgModel[k + 2] = bgModel[k + 2] * 0.8 + imgData[j + 2] * 0.2;
+          }
+          bgCalibFrames++;
+          return;
+        }
+
+        let sumX = 0;
+        let sumY = 0;
+        let foregroundCount = 0;
 
         for (let y = 4; y < H - 4; y++) {
           for (let x = 4; x < W - 4; x++) {
-            const pIdx = y * W + x;
-            const idx = pIdx * 4;
-            const r = imgData[idx];
-            const g = imgData[idx + 1];
-            const b = imgData[idx + 2];
-            const luma = 0.299 * r + 0.587 * g + 0.114 * b;
-            const motion = Math.abs(luma - prevFrameLuma[pIdx]);
-            prevFrameLuma[pIdx] = luma * 0.72 + prevFrameLuma[pIdx] * 0.28;
+            // Exclude center head/torso zone so only raised hand in side zones is tracked
+            if (x > 30 && x < 66 && y > 10 && y < 56) continue;
 
-            // Keep center head/face zone excluded
-            if (x > 32 && x < 64 && y > 10 && y < 54) continue;
+            const i = y * W + x;
+            const j = i * 4;
+            const k = i * 3;
 
-            const cb = 128 - 0.168736 * r - 0.331264 * g + 0.5 * b;
-            const cr = 128 + 0.5 * r - 0.418688 * g - 0.081312 * b;
-            const isSkin = cr >= 132 && cr <= 178 && cb >= 75 && cb <= 128 && r > 65;
+            const dr = Math.abs(imgData[j] - bgModel[k]);
+            const dg = Math.abs(imgData[j + 1] - bgModel[k + 1]);
+            const db = Math.abs(imgData[j + 2] - bgModel[k + 2]);
+            const fgDiff = (dr + dg + db) / 3;
 
-            if (isSkin) {
-              skinCount++;
-              // Prioritize highest finger/hand tip (upper pixels) + active motion
-              const tipBoost = (H - y) / H;
-              const weight = (motion > 3.5 ? 4.0 : 1.0) * (0.7 + tipBoost);
-              weightedX += (W - x) * weight;
-              weightedY += y * weight;
-              totalWeight += weight;
+            if (fgDiff > 24) {
+              // Foreground object (hand) detected!
+              sumX += (W - x);
+              sumY += y;
+              foregroundCount++;
+            } else {
+              // Slowly adapt background model for lighting shifts
+              bgModel[k] = bgModel[k] * 0.985 + imgData[j] * 0.015;
+              bgModel[k + 1] = bgModel[k + 1] * 0.985 + imgData[j + 1] * 0.015;
+              bgModel[k + 2] = bgModel[k + 2] * 0.985 + imgData[j + 2] * 0.015;
             }
           }
         }
 
-        if (skinCount > 36 && totalWeight > 0) {
+        if (foregroundCount > 45) {
           handLostFrames = 0;
-          const normX = (weightedX / totalWeight) / W;
-          const normY = (weightedY / totalWeight) / H;
+          const normX = (sumX / foregroundCount) / W;
+          const normY = (sumY / foregroundCount) / H;
 
-          // Update live green dot inside camera preview
           if (trackDot) {
             trackDot.style.display = "block";
             trackDot.style.left = `${normX * 100}%`;
             trackDot.style.top = `${normY * 100}%`;
           }
 
-          // Full screen mapping with comfortable reach
-          let rawX = Math.max(10, Math.min(window.innerWidth - 10, ((normX - 0.10) / 0.80) * window.innerWidth));
-          let rawY = Math.max(10, Math.min(window.innerHeight - 10, ((normY - 0.12) / 0.76) * window.innerHeight));
+          let rawX = Math.max(10, Math.min(window.innerWidth - 10, ((normX - 0.12) / 0.76) * window.innerWidth));
+          let rawY = Math.max(10, Math.min(window.innerHeight - 10, ((normY - 0.14) / 0.72) * window.innerHeight));
 
-          // Magnetic Snap-to-Button: gently pulls cursor onto the center of nearby buttons/links!
+          // Magnetic Snap to nearby button
           const snapTarget = getMagneticTarget(rawX, rawY);
           if (snapTarget) {
             const rect = snapTarget.getBoundingClientRect();
-            const centerX = rect.left + rect.width / 2;
-            const centerY = rect.top + rect.height / 2;
-            rawX = rawX * 0.35 + centerX * 0.65;
-            rawY = rawY * 0.35 + centerY * 0.65;
+            rawX = rawX * 0.3 + (rect.left + rect.width / 2) * 0.7;
+            rawY = rawY * 0.3 + (rect.top + rect.height / 2) * 0.7;
             if (airCursor) airCursor.style.borderColor = "#a3e635";
-          } else {
-            if (airCursor) airCursor.style.borderColor = "#38bdf8";
+          } else if (airCursor) {
+            airCursor.style.borderColor = "#38bdf8";
           }
 
-          // Anti-jitter deadzone
-          const dist = Math.hypot(rawX - smoothTargetX, rawY - smoothTargetY);
-          if (dist > 5) {
-            const alpha = dist > 70 ? 0.48 : 0.25;
-            smoothTargetX += (rawX - smoothTargetX) * alpha;
-            smoothTargetY += (rawY - smoothTargetY) * alpha;
+          // 1-Euro Adaptive Smoothing (Eliminates jitter completely)
+          const dist = Math.hypot(rawX - smoothX, rawY - smoothY);
+          if (fistHoldStart === 0 && dist > 4) {
+            const speedAlpha = Math.min(0.55, Math.max(0.14, dist / 180));
+            smoothX += (rawX - smoothX) * speedAlpha;
+            smoothY += (rawY - smoothY) * speedAlpha;
           }
 
-          cursorX += (smoothTargetX - cursorX) * 0.38;
-          cursorY += (smoothTargetY - cursorY) * 0.38;
+          cursorX += (smoothX - cursorX) * 0.35;
+          cursorY += (smoothY - cursorY) * 0.35;
 
           if (airCursor) {
             airCursor.style.display = "block";
@@ -412,7 +503,6 @@
             airCursor.style.top = `${cursorY}px`;
           }
 
-          // Smooth Edge Auto-Scroll
           if (cursorY < 45) {
             window.scrollBy({ top: -15, behavior: "auto" });
             if (handStatusEl) handStatusEl.textContent = "✋ Hand: Scrolling Up";
@@ -422,58 +512,29 @@
           } else {
             if (handStatusEl) {
               handStatusEl.textContent = snapTarget
-                ? "🧲 Locked on Button! Fist/Flick to Click"
-                : "✋ Hand: Move to Any Button";
+                ? "🧲 Locked! Close Fist (0.5s) to Click"
+                : "✋ Hand: Tracking Smoothly";
             }
           }
 
-          // CLICK METHOD 1: Quick Air-Tap (Rapid downward flick > 45px in < 220ms)
-          if (lastRawY !== null) {
-            const deltaY = rawY - lastRawY;
-            if (deltaY > 48) {
-              quickTapDownTime = now;
-            } else if (deltaY < -35 && now - quickTapDownTime < 280 && now - lastHandClickTime > 1000) {
-              triggerAirClick(cursorX, cursorY, "👇 Air-Tap Click");
-              lastHandClickTime = now;
-              quickTapDownTime = 0;
-            }
-          }
-          lastRawY = rawY;
-
-          // CLICK METHOD 2: Closed-Fist Hold (300ms)
-          if (baselineHandArea === null) {
-            baselineHandArea = skinCount;
-          } else if (skinCount > baselineHandArea) {
-            baselineHandArea = baselineHandArea * 0.88 + skinCount * 0.12;
+          // Intentional Closed-Fist Click (Requires 450ms hold so no accidental clicks occur)
+          if (baselineHandPixels === null) {
+            baselineHandPixels = foregroundCount;
+          } else if (foregroundCount > baselineHandPixels) {
+            baselineHandPixels = baselineHandPixels * 0.85 + foregroundCount * 0.15;
           }
 
-          const isFistClosed = skinCount < baselineHandArea * 0.54;
-          if (isFistClosed) {
+          const isFist = foregroundCount < baselineHandPixels * 0.55;
+          if (isFist) {
             if (!fistHoldStart) fistHoldStart = now;
-            if (now - fistHoldStart > 300 && now - lastHandClickTime > 1000) {
+            if (now - fistHoldStart > 450 && now - lastHandClickTime > 1200) {
               triggerAirClick(cursorX, cursorY, "✊ Fist Click");
               lastHandClickTime = now;
               fistHoldStart = 0;
             }
           } else {
             fistHoldStart = 0;
-            baselineHandArea = baselineHandArea * 0.95 + skinCount * 0.05;
-          }
-
-          // CLICK METHOD 3: Optional Hover-Dwell (if user says "Auto click on")
-          if (autoDwellClickEnabled && snapTarget) {
-            if (hoverTarget === snapTarget) {
-              if (now - hoverStart > 1300 && now - lastHandClickTime > 1300) {
-                triggerAirClick(cursorX, cursorY, "✋ Dwell Click");
-                lastHandClickTime = now;
-                hoverStart = now + 1000;
-              }
-            } else {
-              hoverTarget = snapTarget;
-              hoverStart = now;
-            }
-          } else {
-            hoverTarget = null;
+            baselineHandPixels = baselineHandPixels * 0.94 + foregroundCount * 0.06;
           }
         } else {
           handLostFrames++;
@@ -481,9 +542,7 @@
             if (airCursor) airCursor.style.display = "none";
             if (trackDot) trackDot.style.display = "none";
             if (handStatusEl) handStatusEl.textContent = "✋ Hand: Raise Hand to Side";
-            baselineHandArea = null;
-            hoverTarget = null;
-            lastRawY = null;
+            baselineHandPixels = null;
           }
         }
       }
@@ -504,22 +563,24 @@
     if (target) {
       target.focus?.();
       target.click();
-      // Dispatch real mouse click event for React/YouTube/SPA buttons
       target.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
       target.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true }));
       setToast(`${label} Triggered!`);
     }
   }
 
-  // ==================== UNIVERSAL VOICE AGENT ====================
+  // ==================== BILINGUAL (ENGLISH + BENGALI) VOICE ENGINE ====================
   function startVoiceEngine() {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRec) return;
+    if (!SpeechRec) {
+      setToast("⚠️ Speech API not supported");
+      return;
+    }
 
     recognition = new SpeechRec();
     recognition.continuous = true;
     recognition.interimResults = true;
-    recognition.lang = "en-US";
+    recognition.lang = currentLang;
 
     recognition.onresult = (event) => {
       let interim = "";
@@ -532,35 +593,57 @@
       const display = (finalStr || interim).trim();
       if (display) setTranscript(`"${display}"`);
 
-      if (finalStr) processVoiceCommand(finalStr.toLowerCase().trim(), true);
-      else if (interim) processVoiceCommand(interim.toLowerCase().trim(), false);
+      // Only execute on final recognized phrase to prevent partial/accidental triggers!
+      if (finalStr) {
+        processVoiceCommand(finalStr.toLowerCase().trim());
+      }
+    };
+
+    recognition.onerror = (e) => {
+      if (e.error === "not-allowed") {
+        setToast("⚠️ Allow Microphone in Browser Address Bar");
+      }
     };
 
     recognition.onend = () => {
       if (isRunning) {
-        try { recognition.start(); } catch (e) {}
+        setTimeout(() => {
+          try { recognition.start(); } catch (e) {}
+        }, 150);
       }
     };
 
     try { recognition.start(); } catch (e) {}
   }
 
-  function processVoiceCommand(cmd, isFinal) {
+  function processVoiceCommand(cmd) {
     const now = Date.now();
-    if (now - lastCommandTime < 850) return;
+    if (now - lastCommandTime < 750) return;
 
-    // Master Voice Sleep / Wake / Shutdown
-    if (cmd.includes("wake up") || cmd.includes("start vox") || cmd.includes("resume vox")) {
+    // 1. Language Switch Commands (Works in both languages!)
+    if (cmd.includes("বাংলা") || cmd.includes("bangla") || cmd.includes("bengali")) {
+      lastCommandTime = now;
+      switchLanguage("bn-BD");
+      return;
+    }
+    if (cmd.includes("english") || cmd.includes("ইংরেজি")) {
+      lastCommandTime = now;
+      switchLanguage("en-US");
+      return;
+    }
+
+    // 2. Sleep / Wake / Stop Master Controls
+    if (cmd.includes("wake up") || cmd.includes("জেগে ওঠো") || cmd.includes("চালু হও")) {
       lastCommandTime = now;
       toggleSleepMode(false);
       return;
     }
-    if (cmd.includes("go to sleep") || cmd.includes("pause vox") || cmd === "sleep") {
+    if (cmd.includes("go to sleep") || cmd === "sleep" || cmd.includes("ঘুমাও") || cmd.includes("পজ করো")) {
       lastCommandTime = now;
       toggleSleepMode(true);
       return;
     }
-    if (cmd.includes("turn off completely") || cmd.includes("stop voxclick") || cmd.includes("shutdown vox")) {
+    if (cmd.includes("stop voxclick") || cmd.includes("turn off") || cmd.includes("বন্ধ করো")) {
       lastCommandTime = now;
       chrome.runtime.sendMessage({ type: "SET_GLOBAL_STATE", enabled: false });
       stopVoxClick();
@@ -569,332 +652,204 @@
 
     if (isSleeping) return;
 
-    // Mode Switches
-    if (cmd.includes("only hand") || cmd.includes("hand mode") || cmd.includes("hand only")) {
+    // 3. Mode Switch by Voice
+    if (cmd.includes("hand only") || cmd.includes("only hand") || cmd.includes("শুধু হাত")) {
       lastCommandTime = now;
-      eyeControlEnabled = false;
-      handControlEnabled = true;
-      setToast("✋ Hand-Only Mode Active");
+      setOperatingMode("hand_only");
       return;
     }
-    if (cmd.includes("all mode") || cmd.includes("enable all") || cmd.includes("eye on")) {
+    if (cmd.includes("voice mode") || cmd.includes("eye mode") || cmd.includes("ভয়েস মোড")) {
       lastCommandTime = now;
-      eyeControlEnabled = true;
-      handControlEnabled = true;
-      setToast("👁️✋ All Modes Active");
+      setOperatingMode("voice_eye");
       return;
     }
-    if (cmd.includes("auto click on") || cmd.includes("dwell on")) {
+    if (cmd.includes("all mode") || cmd.includes("সব চালু")) {
       lastCommandTime = now;
-      autoDwellClickEnabled = true;
-      setToast("⏱️ Hover Auto-Click ON");
-      return;
-    }
-    if (cmd.includes("auto click off") || cmd.includes("dwell off")) {
-      lastCommandTime = now;
-      autoDwellClickEnabled = false;
-      setToast("🛡️ Hover Auto-Click OFF");
+      setOperatingMode("all");
       return;
     }
 
-    // CLICK METHOD 4: Point with hand & say "Click"
-    if (cmd === "click" || cmd === "click here" || cmd === "tap" || cmd === "select") {
-      lastCommandTime = now;
-      triggerAirClick(cursorX, cursorY, "🎙️ Voice Cursor Click");
-      return;
-    }
-
-    // Tab & Browser Management
-    if (cmd.includes("new tab") || cmd.includes("open tab")) {
-      lastCommandTime = now;
-      setToast("➕ Opening Active New Tab...");
-      chrome.runtime.sendMessage({ type: "OPEN_NEW_TAB", url: "https://www.google.com" });
-      return;
-    }
-    if (cmd.includes("close tab") || cmd.includes("close this tab")) {
-      lastCommandTime = now;
-      setToast("❌ Closing Tab...");
-      chrome.runtime.sendMessage({ type: "CLOSE_CURRENT_TAB" });
-      return;
-    }
-    if (cmd.includes("next tab") || cmd.includes("switch tab")) {
-      lastCommandTime = now;
-      setToast("⏭️ Next Tab");
-      chrome.runtime.sendMessage({ type: "SWITCH_TAB", direction: "next" });
-      return;
-    }
-    if (cmd.includes("previous tab") || cmd.includes("last tab")) {
-      lastCommandTime = now;
-      setToast("⏮️ Previous Tab");
-      chrome.runtime.sendMessage({ type: "SWITCH_TAB", direction: "prev" });
-      return;
-    }
-
-    // Zoom Controls
-    if (cmd.includes("zoom in")) {
-      lastCommandTime = now;
-      chrome.runtime.sendMessage({ type: "SET_ZOOM", action: "in" });
-      setToast("🔎 Zoomed In");
-      return;
-    }
-    if (cmd.includes("zoom out")) {
-      lastCommandTime = now;
-      chrome.runtime.sendMessage({ type: "SET_ZOOM", action: "out" });
-      setToast("🔍 Zoomed Out");
-      return;
-    }
-    if (cmd.includes("reset zoom") || cmd.includes("normal zoom")) {
-      lastCommandTime = now;
-      chrome.runtime.sendMessage({ type: "SET_ZOOM", action: "reset" });
-      setToast("🔄 Zoom Reset (100%)");
-      return;
-    }
-
-    // Toggle Air-Hand
-    if (cmd.includes("hand off") || cmd.includes("disable hand")) {
-      lastCommandTime = now;
-      handControlEnabled = false;
-      setToast("✋ Air-Hand Paused");
-      return;
-    }
-    if (cmd.includes("hand on") || cmd.includes("enable hand")) {
-      lastCommandTime = now;
-      handControlEnabled = true;
-      setToast("✋ Air-Hand Enabled");
-      return;
-    }
-
-    // Scrolling & History
+    // 4. Scrolling (English + Bengali)
     if (cmd.includes("scroll down") || cmd.includes("go down") || cmd.includes("নিচে")) {
       lastCommandTime = now;
       window.scrollBy({ top: 550, behavior: "smooth" });
-      setToast("⬇️ Scrolled Down");
+      setToast("⬇️ Scrolled Down / নিচে নামানো হয়েছে");
       return;
     }
     if (cmd.includes("scroll up") || cmd.includes("go up") || cmd.includes("উপরে")) {
       lastCommandTime = now;
       window.scrollBy({ top: -550, behavior: "smooth" });
-      setToast("⬆️ Scrolled Up");
+      setToast("⬆️ Scrolled Up / উপরে ওঠানো হয়েছে");
       return;
     }
-    if (cmd.includes("scroll top") || cmd.includes("go to top") || cmd.includes("back to top")) {
+    if (cmd.includes("top") || cmd.includes("শুরুতে")) {
       lastCommandTime = now;
       window.scrollTo({ top: 0, behavior: "smooth" });
       setToast("⏫ Top of Page");
       return;
     }
-    if (cmd.includes("scroll bottom") || cmd.includes("go to bottom")) {
+    if (cmd.includes("bottom") || cmd.includes("শেষে")) {
       lastCommandTime = now;
       window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
       setToast("⏬ Bottom of Page");
       return;
     }
-    if (cmd === "go back" || cmd === "back") {
+
+    // 5. Browser History & Tabs (English + Bengali)
+    if (cmd === "back" || cmd.includes("go back") || cmd.includes("পেছনে")) {
       lastCommandTime = now;
       window.history.back();
       setToast("◀️ Going Back");
       return;
     }
-    if (cmd === "go forward" || cmd === "forward") {
+    if (cmd === "forward" || cmd.includes("go forward") || cmd.includes("সামনে")) {
       lastCommandTime = now;
       window.history.forward();
       setToast("▶️ Going Forward");
       return;
     }
-    if (cmd.includes("reload") || cmd.includes("refresh")) {
+    if (cmd.includes("new tab") || cmd.includes("নতুন ট্যাব")) {
       lastCommandTime = now;
-      setToast("🔄 Reloading...");
-      location.reload();
+      setToast("➕ Opening New Tab...");
+      chrome.runtime.sendMessage({ type: "OPEN_NEW_TAB", url: "https://www.google.com" });
+      return;
+    }
+    if (cmd.includes("close tab") || cmd.includes("ট্যাব বন্ধ")) {
+      lastCommandTime = now;
+      chrome.runtime.sendMessage({ type: "CLOSE_CURRENT_TAB" });
+      return;
+    }
+    if (cmd.includes("next tab") || cmd.includes("পরের ট্যাব")) {
+      lastCommandTime = now;
+      chrome.runtime.sendMessage({ type: "SWITCH_TAB", direction: "next" });
       return;
     }
 
-    // Smart Target Overlay
-    if (cmd.includes("show number") || cmd.includes("show badge") || cmd.includes("show link")) {
+    // 6. Smart Number Badges (English + Bengali)
+    if (cmd.includes("show number") || cmd.includes("নম্বর দেখাও") || cmd.includes("সংখ্যা দেখাও")) {
       lastCommandTime = now;
       renderSmartBadges();
-      setToast(`🔢 Showing ${targetMap.size} Clickable Targets`);
+      setToast(`🔢 Showing ${targetMap.size} Targets`);
       return;
     }
-    if (cmd.includes("hide number") || cmd.includes("clear number")) {
+    if (cmd.includes("hide number") || cmd.includes("নম্বর লুকাও")) {
       lastCommandTime = now;
       clearBadges();
       setToast("🙈 Numbers Hidden");
       return;
     }
 
-    // Media / Video Controls
+    // 7. Media Controls (English + Bengali)
     const videoEl = document.querySelector("video");
     if (videoEl) {
-      if (cmd === "pause" || cmd.includes("pause video") || cmd.includes("stop video")) {
+      if (cmd === "pause" || cmd.includes("pause video") || cmd.includes("থামাও")) {
         lastCommandTime = now;
         videoEl.pause();
-        setToast("⏸️ Video Paused");
+        setToast("⏸️ Paused / থামানো হয়েছে");
         return;
       }
-      if (cmd === "play" || cmd.includes("play video") || cmd.includes("resume video")) {
+      if (cmd === "play" || cmd.includes("play video") || cmd.includes("চালু করো") || cmd.includes("চালাও")) {
         lastCommandTime = now;
         videoEl.play();
-        setToast("▶️ Video Playing");
+        setToast("▶️ Playing / চালু হয়েছে");
         return;
       }
-      if (cmd === "mute" || cmd.includes("mute video")) {
+      if (cmd === "mute" || cmd.includes("মিউট")) {
         lastCommandTime = now;
         videoEl.muted = true;
         setToast("🔇 Muted");
         return;
       }
-      if (cmd === "unmute" || cmd.includes("unmute video")) {
+      if (cmd === "unmute" || cmd.includes("আনমিউট")) {
         lastCommandTime = now;
         videoEl.muted = false;
         setToast("🔊 Unmuted");
         return;
       }
-      if (cmd.includes("fullscreen") || cmd.includes("full screen")) {
+      if (cmd.includes("skip ad") || cmd.includes("এড স্কিপ")) {
         lastCommandTime = now;
-        const fsBtn = document.querySelector(".ytp-fullscreen-button");
-        if (fsBtn) fsBtn.click();
-        else videoEl.requestFullscreen?.();
-        setToast("🖥️ Fullscreen Toggled");
-        return;
-      }
-      if (cmd.includes("skip ad") || cmd.includes("skip ads")) {
-        lastCommandTime = now;
-        const skipBtn = document.querySelector(".ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button");
-        if (skipBtn) { skipBtn.click(); setToast("⏭️ Ad Skipped"); }
-        return;
-      }
-      if (cmd.includes("next video")) {
-        lastCommandTime = now;
-        const nextBtn = document.querySelector(".ytp-next-button");
-        if (nextBtn) { nextBtn.click(); setToast("⏭️ Next Video"); }
+        document.querySelector(".ytp-ad-skip-button, .ytp-ad-skip-button-modern")?.click();
+        setToast("⏭️ Ad Skipped");
         return;
       }
     }
 
-    // Page Reader
-    if (cmd.includes("read page") || cmd.includes("read this page") || cmd.includes("read article")) {
+    // 8. Page Reader (English + Bengali)
+    if (cmd.includes("read page") || cmd.includes("read this") || cmd.includes("পড়ে শোনাও") || cmd.includes("পড়ো")) {
       lastCommandTime = now;
       readPageAloud();
       return;
     }
-    if (cmd.includes("stop reading") || cmd.includes("be quiet")) {
+    if (cmd.includes("stop reading") || cmd.includes("পড়া থামাও")) {
       lastCommandTime = now;
       window.speechSynthesis.cancel();
       setToast("🤫 Stopped Reading");
       return;
     }
 
-    if (!isFinal) return;
-
-    // Open ANY Website
-    if (cmd.startsWith("open ") || cmd.startsWith("go to ") || cmd.startsWith("launch ")) {
+    // 9. Open Websites (English + Bengali)
+    if (cmd.startsWith("open ") || cmd.includes("খোলো")) {
       lastCommandTime = now;
-      const site = cmd.replace(/^(open|go to|launch)\s+/, "").trim();
-      const popularSites = {
-        youtube: "https://www.youtube.com",
-        google: "https://www.google.com",
-        github: "https://github.com",
-        facebook: "https://www.facebook.com",
-        messenger: "https://www.messenger.com",
-        whatsapp: "https://web.whatsapp.com",
-        instagram: "https://www.instagram.com",
-        linkedin: "https://www.linkedin.com",
-        twitter: "https://x.com",
-        x: "https://x.com",
-        wikipedia: "https://www.wikipedia.org",
-        gmail: "https://mail.google.com",
-        drive: "https://drive.google.com",
-        docs: "https://docs.google.com",
-        sheets: "https://sheets.google.com",
-        chatgpt: "https://chatgpt.com",
-        gemini: "https://gemini.google.com",
-        claude: "https://claude.ai",
-        canva: "https://www.canva.com",
-        netflix: "https://www.netflix.com",
-        daraz: "https://www.daraz.com.bd",
-        devpost: "https://devpost.com"
-      };
-
-      let targetUrl = "";
-      if (popularSites[site]) {
-        targetUrl = popularSites[site];
-      } else if (site.includes(".") && !site.includes(" ")) {
-        targetUrl = site.startsWith("http") ? site : `https://${site}`;
-      } else {
-        targetUrl = `https://www.google.com/search?btnI=I&q=${encodeURIComponent(site)}`;
-      }
-
-      setToast(`🌐 Opening ${site}...`);
-      chrome.runtime.sendMessage({ type: "OPEN_NEW_TAB", url: targetUrl });
-      return;
-    }
-
-    // Universal Search
-    if (cmd.startsWith("search ") || cmd.startsWith("find ")) {
-      lastCommandTime = now;
-      const query = cmd.replace(/^(search for|search|find)\s+/, "").trim();
-      if (!query) return;
-
-      const siteSearchInput = document.querySelector(
-        "input[type='search']:not([hidden]), input[name='search_query'], input[name='q']:not([type='hidden']), input[placeholder*='Search' i], input[aria-label*='Search' i]"
-      );
-      if (siteSearchInput && siteSearchInput.offsetParent !== null) {
-        siteSearchInput.focus();
-        siteSearchInput.value = query;
-        siteSearchInput.dispatchEvent(new Event("input", { bubbles: true }));
-        const form = siteSearchInput.closest("form");
-        if (form) form.submit();
-        else siteSearchInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
-        setToast(`🔍 Searched "${query}" on this site`);
+      if (cmd.includes("youtube") || cmd.includes("ইউটিউব")) {
+        chrome.runtime.sendMessage({ type: "OPEN_NEW_TAB", url: "https://www.youtube.com" });
+        setToast("🌐 Opening YouTube...");
         return;
       }
-
-      setToast(`🔍 Web Search: "${query}"`);
-      chrome.runtime.sendMessage({
-        type: "OPEN_NEW_TAB",
-        url: `https://www.google.com/search?q=${encodeURIComponent(query)}`
-      });
-      return;
-    }
-
-    // Hands-Free Typing
-    if (cmd.startsWith("type ") || cmd.startsWith("write ")) {
-      lastCommandTime = now;
-      const textToType = cmd.replace(/^(type|write)\s+/, "");
-      const active = document.activeElement;
-      const inputEl = (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable))
-        ? active
-        : document.querySelector("input[type='text']:not([hidden]), input[type='search']:not([hidden]), input[type='email']:not([hidden]), textarea:not([hidden]), input:not([type])");
-
-      if (inputEl) {
-        inputEl.focus();
-        if (inputEl.isContentEditable) inputEl.textContent = textToType;
-        else inputEl.value = textToType;
-        inputEl.dispatchEvent(new Event("input", { bubbles: true }));
-        inputEl.dispatchEvent(new Event("change", { bubbles: true }));
-        setToast(`⌨️ Typed: "${textToType}"`);
-      } else {
-        setToast("⚠️ Say 'Show numbers' to select a text box first");
+      if (cmd.includes("google") || cmd.includes("গুগল")) {
+        chrome.runtime.sendMessage({ type: "OPEN_NEW_TAB", url: "https://www.google.com" });
+        setToast("🌐 Opening Google...");
+        return;
+      }
+      if (cmd.includes("facebook") || cmd.includes("ফেসবুক")) {
+        chrome.runtime.sendMessage({ type: "OPEN_NEW_TAB", url: "https://www.facebook.com" });
+        setToast("🌐 Opening Facebook...");
+        return;
+      }
+      const site = cmd.replace(/^open\s+/, "").replace("খোলো", "").trim();
+      if (site) {
+        const url = site.includes(".") ? `https://${site}` : `https://www.google.com/search?btnI=I&q=${encodeURIComponent(site)}`;
+        chrome.runtime.sendMessage({ type: "OPEN_NEW_TAB", url });
+        setToast(`🌐 Opening ${site}...`);
       }
       return;
     }
 
-    if (cmd.includes("press enter") || cmd === "submit" || cmd === "enter") {
+    // 10. Search (English + Bengali)
+    if (cmd.startsWith("search ") || cmd.includes("সার্চ করো") || cmd.includes("খোঁজো")) {
       lastCommandTime = now;
-      const active = document.activeElement;
-      if (active && active.form) active.form.submit();
-      else if (active) active.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, bubbles: true }));
-      setToast("↵ Submitted / Pressed Enter");
+      const query = cmd.replace(/^search\s+/, "").replace(/সার্চ করো|খোঁজো/g, "").trim();
+      if (!query) return;
+
+      const siteSearch = document.querySelector("input[type='search']:not([hidden]), input[name='search_query'], input[name='q']:not([type='hidden'])");
+      if (siteSearch && siteSearch.offsetParent !== null) {
+        siteSearch.focus();
+        siteSearch.value = query;
+        siteSearch.dispatchEvent(new Event("input", { bubbles: true }));
+        siteSearch.closest("form")?.submit();
+        setToast(`🔍 Searched "${query}"`);
+        return;
+      }
+      chrome.runtime.sendMessage({ type: "OPEN_NEW_TAB", url: `https://www.google.com/search?q=${encodeURIComponent(query)}` });
+      setToast(`🔍 Searching "${query}"...`);
       return;
     }
 
-    // Click by Number or Spoken Text
-    const numMatch = cmd.match(/(?:click|select|open|press)\s*(?:number\s*)?(\d+|one|two|three|four|five|six|seven|eight|nine|ten)/);
+    // 11. Click by Number or Current Hand Cursor (English + Bengali)
+    if (cmd === "click" || cmd === "ক্লিক" || cmd === "ক্লিক করো") {
+      lastCommandTime = now;
+      triggerAirClick(cursorX, cursorY, "🎙️ Voice Click");
+      return;
+    }
+
+    const numMatch = cmd.match(/(?:click|ক্লিক)\s*(?:number\s*)?(\d+|one|two|three|four|five|six|seven|eight|nine|ten|এক|দুই|তিন|চার|পাঁচ|ছয়|সাত|আট|নয়|দশ)/);
     if (numMatch) {
       lastCommandTime = now;
-      const wordToNum = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+      const map = {
+        one: 1, এক: 1, two: 2, দুই: 2, three: 3, তিন: 3, four: 4, চার: 4,
+        five: 5, পাঁচ: 5, six: 6, ছয়: 6, seven: 7, সাত: 7, eight: 8, আট: 8, nine: 9, নয়: 9, ten: 10, দশ: 10
+      };
       const raw = numMatch[1];
-      const num = wordToNum[raw] || parseInt(raw, 10);
+      const num = map[raw] || parseInt(raw, 10);
 
       if (!numbersVisible) renderSmartBadges();
       const target = targetMap.get(num);
@@ -905,25 +860,6 @@
         setToast(`🎯 Clicked #${num}`);
       } else {
         setToast(`⚠️ Target #${num} not found`);
-      }
-      return;
-    }
-
-    if (cmd.startsWith("click ") || cmd.startsWith("press ") || cmd.startsWith("select ")) {
-      lastCommandTime = now;
-      const label = cmd.replace(/^(click|press|select)\s+/, "").trim();
-      const clickables = Array.from(document.querySelectorAll("a, button, [role='button'], input[type='submit'], input[type='button'], label"));
-      const match = clickables.find((el) => {
-        if (el.offsetParent === null || el.closest("#voxclick-hud")) return false;
-        const txt = (el.innerText || el.value || el.getAttribute("aria-label") || el.title || "").toLowerCase();
-        return txt.includes(label);
-      });
-      if (match) {
-        match.scrollIntoView({ behavior: "smooth", block: "center" });
-        match.click();
-        setToast(`👆 Clicked "${label}"`);
-      } else {
-        setToast(`⚠️ "${label}" not found — try "Show numbers"`);
       }
     }
   }
@@ -937,7 +873,7 @@
 
   function renderSmartBadges() {
     clearBadges();
-    const selectors = "a[href], button, input:not([type='hidden']), textarea, select, [role='button'], [tabindex]:not([tabindex='-1'])";
+    const selectors = "a[href], button, input:not([type='hidden']), textarea, select, [role='button']";
     const elements = Array.from(document.querySelectorAll(selectors));
     let count = 1;
 
@@ -960,7 +896,7 @@
         badgeElements.push(badge);
         targetMap.set(count, item);
         count++;
-        if (count > 60) break;
+        if (count > 50) break;
       }
     }
     numbersVisible = true;
@@ -975,9 +911,9 @@
       .slice(0, 8)
       .join(". ");
 
-    const text = paragraphs || document.title;
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.rate = 1.05;
+    const utterance = new SpeechSynthesisUtterance(paragraphs || document.title);
+    utterance.lang = currentLang;
+    utterance.rate = 1.0;
     window.speechSynthesis.speak(utterance);
     setToast("🗣️ Reading Page Aloud...");
   }
