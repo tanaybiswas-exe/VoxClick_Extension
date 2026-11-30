@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "VoxClick AI — Zero-Touch Web Agent",
-  "version": "3.0.0",
-  "description": "Universal hands-free browser agent powered by real-time eye-blink gestures and natural voice commands across all tabs.",
+  "version": "6.0.0",
+  "description": "Production-grade zero-touch browser agent with bilingual voice (English & Bengali), eye-blink scrolling, and 1-Euro smoothed air-hand control.",
   "permissions": [
     "activeTab",
     "scripting",
