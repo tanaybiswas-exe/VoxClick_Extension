@@ -5,7 +5,7 @@ function updateUI(enabled) {
     btn.textContent = "Stop Global Hands-Free Mode";
     btn.className = "stop";
   } else {
-    btn.textContent = "Start Global Hands-Free Mode";
+    btn.textContent = "Start Universal Hands-Free Mode";
     btn.className = "start";
   }
 }
